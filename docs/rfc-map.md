@@ -2,7 +2,7 @@
 
 Status, successors and errata checked through `primarysource` on 2026-12-12.
 
-## mailkit-core
+## mxkit-core
 
 | RFC | title | status | obsoletes / updated by | errata checked (which matter) | what we take from it | milestone |
 |---|---|---|---|---|---|---|
@@ -12,7 +12,7 @@ Status, successors and errata checked through `primarysource` on 2026-12-12.
 
 
 
-## mailkit-message
+## mxkit-message
 
 | RFC | title | status | obsoletes / updated by | errata checked (which matter) | what we take from it | milestone |
 |---|---|---|---|---|---|---|
@@ -40,7 +40,7 @@ Out of scope, deliberately:
   not message structure. Not read, status not checked.
 - Obsolete predecessors (2822, 2184, 1521, 1522, 1590, 5335, 1806): replaced by the rows above.
 
-## mailkit-sasl
+## mxkit-sasl
 
 | RFC | title | status | obsoletes / updated by | errata checked (which matter) | what we take from it | milestone |
 |---|---|---|---|---|---|---|

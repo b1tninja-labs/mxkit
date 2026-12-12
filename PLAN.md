@@ -1,4 +1,4 @@
-# mailkit: what the mail protocol kits share
+# mxkit: what the mail protocol kits share
 
 Written 2026-12-12.
 
@@ -7,7 +7,7 @@ Written 2026-12-12.
 | Repository | What | Order |
 |---|---|---|
 | `smtpkit` | SMTP client and server protocol | first: the hosted server |
-| `mailkit` (this) | lines, dot-stuffing, base64, message and MIME, SASL | as the server needs it |
+| `mxkit` (this) | lines, dot-stuffing, base64, message and MIME, SASL | as the server needs it |
 | `pop3kit` | POP3 client and server protocol | after the SMTP server |
 | `imapkit` | IMAP protocol | after the SMTP server |
 | `mxweb` | optional webmail in Python, a plan directory | after the server stores mail |
@@ -19,8 +19,8 @@ Rust, sans-I/O, no `unsafe`, no third-party dependency: the convention of the si
 
 | Need | Sibling | State on 2026-12-12 |
 |---|---|---|
-| HMAC, SHA-1, SHA-256 | `cryptokit` | used by `mailkit-sasl` |
-| PBKDF2 | `cryptokit` | open row there; `Hi()` is written in `mailkit-sasl` |
+| HMAC, SHA-1, SHA-256 | `cryptokit` | used by `mxkit-sasl` |
+| PBKDF2 | `cryptokit` | open row there; `Hi()` is written in `mxkit-sasl` |
 | TLS for STARTTLS | `tlskit` | not used yet; its README calls its server roles test peers |
 | DNS, MX lookup | `dnskit` | not used yet |
 | IDNA for internationalised addresses | `certpath` has Rust code, `idnawire` is Python | no Rust kit to depend on |
@@ -32,9 +32,9 @@ Rust, sans-I/O, no `unsafe`, no third-party dependency: the convention of the si
 Optional and outside the Rust build: `../mxweb/PLAN.md`. It runs as WSGI, with `rustgi` (the owner's choice) as an
 optional extra. No crate here depends on Python or on a web framework.
 
-## mailkit-message: design
+## mxkit-message: design
 
-Internet message format and MIME, `no_std` with `alloc`, sans-I/O, over `mailkit-core` only.
+Internet message format and MIME, `no_std` with `alloc`, sans-I/O, over `mxkit-core` only.
 
 | Module | Holds |
 |---|---|
@@ -61,9 +61,9 @@ Choices that shape the API:
 Not yet: address lists, dates, message identifiers, encoded words in phrases and comments, writing parameters and
 composing multiparts (M2 and M3 rows).
 
-## `mailkit-sasl`: SASL mechanisms
+## `mxkit-sasl`: SASL mechanisms
 
-Mechanism octets only. The protocol crate carries the mechanism name, the base64 form (`mailkit_core::base64`), the
+Mechanism octets only. The protocol crate carries the mechanism name, the base64 form (`mxkit_core::base64`), the
 empty-response and no-response spellings (`=` in SMTP and IMAP), the abort line `*`, and the outcome.
 
 **Client.** One trait, `ClientMechanism`: `name`, `initial_response` (`None` for a server-first mechanism), `respond`,

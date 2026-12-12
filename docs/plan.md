@@ -7,7 +7,7 @@ authority on sequencing; `../ROADMAP.md` governs the work itself.
 
 ## Depends on
 
-- Nothing outside the portfolio. `mailkit-sasl` uses `cryptokit` (path) for HMAC, SHA-1 and SHA-256.
+- Nothing outside the portfolio. `mxkit-sasl` uses `cryptokit` (path) for HMAC, SHA-1 and SHA-256.
 
 ## Consumed by
 

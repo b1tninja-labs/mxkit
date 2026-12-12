@@ -1,0 +1,15 @@
+[package]
+name = "mxkit-message"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Internet message format and MIME: header fields, addresses, encoded words, parameters, multipart, transfer encodings."
+readme = "../../README.md"
+publish = false
+
+[dependencies]
+mxkit-core = { path = "../mxkit-core", version = "0.1.0" }
+
+[lints]
+workspace = true

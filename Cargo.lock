@@ -7,20 +7,20 @@ name = "cryptokit"
 version = "0.1.0"
 
 [[package]]
-name = "mailkit-core"
+name = "mxkit-core"
 version = "0.1.0"
 
 [[package]]
-name = "mailkit-message"
+name = "mxkit-message"
 version = "0.1.0"
 dependencies = [
- "mailkit-core",
+ "mxkit-core",
 ]
 
 [[package]]
-name = "mailkit-sasl"
+name = "mxkit-sasl"
 version = "0.1.0"
 dependencies = [
  "cryptokit",
- "mailkit-core",
+ "mxkit-core",
 ]

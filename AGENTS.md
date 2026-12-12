@@ -1,7 +1,7 @@
 # Instructions for coding agents
 
-`mailkit` is a Rust workspace (edition 2024, MSRV 1.85): what the mail protocol kits share. Crates: `mailkit-core`
-(bounded CRLF lines, dot-stuffing, base64), `mailkit-message` (Internet message format and MIME), `mailkit-sasl`
+`mxkit` is a Rust workspace (edition 2024, MSRV 1.85): what the mail protocol kits share. Crates: `mxkit-core`
+(bounded CRLF lines, dot-stuffing, base64), `mxkit-message` (Internet message format and MIME), `mxkit-sasl`
 (SASL mechanisms). The protocols are siblings: `../smtpkit`, `../pop3kit`, `../imapkit`.
 `PLAN.md` is the design, `ROADMAP.md` the obligation matrix and the open owner decisions, `docs/rfc-map.md` the RFC
 spine. This file takes precedence over `D:\code\AGENTS.md` for work in this project.

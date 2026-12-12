@@ -1,0 +1,12 @@
+[package]
+name = "mxkit-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Bounded CRLF line framing, dot-stuffing and base64 for the mail protocol crates. Sans-I/O, no unsafe, no dependencies."
+readme = "../../README.md"
+publish = false
+
+[lints]
+workspace = true
