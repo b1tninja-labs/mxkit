@@ -1,0 +1,81 @@
+# RFC map
+
+Status, successors and errata checked through `primarysource` on 2026-12-12.
+
+## mailkit-core
+
+| RFC | title | status | obsoletes / updated by | errata checked (which matter) | what we take from it | milestone |
+|---|---|---|---|---|---|---|
+| RFC 5321 | Simple Mail Transfer Protocol | DRAFT STANDARD, current | obsoletes 2821; updated by 7504 | 3 verified, none in §2.3.8, §4.1.1.4, §4.5.2 | CRLF line rule, bare CR and LF refusal, dot transparency | M0 |
+| RFC 1939 | Post Office Protocol - Version 3 | INTERNET STANDARD (STD 53), current | obsoletes 1725; updated by 1957, 2449, 6186, 8314 | 2 verified, none in §3 | byte-stuffing of multi-line responses | M0 |
+| RFC 4648 | The Base16, Base32, and Base64 Data Encodings | PROPOSED STANDARD, current | obsoletes 3548 | 4 verified, all editorial (one in §3.5) | base64 alphabet, padding, strict and lenient decoding | M0 |
+
+
+
+## mailkit-message
+
+| RFC | title | status | obsoletes / updated by | errata checked (which matter) | what we take from it | milestone |
+|---|---|---|---|---|---|---|
+| 5322 | Internet Message Format | Draft Standard, current | obsoletes 2822; updated by 6854 | 8 verified: 1908 (obs-FWS, whitespace-only folded lines), 6639 (space before obsolete zone, M2), 1905 (obs-unstruct), 3979 (Received); 1766, 2515, 2579, 6920 editorial | §2 lines, fields, folding and limits; §3.2 lexical tokens; §3.6.8 field names; §4, §4.5 obsolete forms (bare CR and LF not accepted) | M1, M2 |
+| 2045 | MIME Part One: message body format | Draft Standard, current | obsoletes 1521, 1522, 1590; updated by 2184, 2231, 5335, 6532 | 3 verified: 512 (tspecials), 2586 (comments allowed in MIME fields); 7120 editorial | §5 Content-Type and default; §6 transfer encodings, quoted-printable, base64 | M1 |
+| 2046 | MIME Part Two: media types | Draft Standard, current | obsoletes 1521, 1522, 1590; updated by 2646, 3798, 5147, 6657, 8098 | 10 verified: 508 (discard-text); others editorial or examples, none changes splitting | §5.1 multipart syntax, nesting, digest default | M1, M3 |
+| 2047 | MIME Part Three: non-ASCII header text | Draft Standard, current | obsoletes 1521, 1522, 1590; updated by 2184, 2231 | 2 verified: 506 (backslash in especials, applied), 504 (characters barred in comments, M2) | §2 syntax and lengths; §4 B and Q; §5 where words may appear; §6 recognition and errors; §8 examples | M1, M2 |
+| 2049 | MIME Part Five: conformance and examples | Draft Standard, current | obsoletes 1521, 1522, 1590 | 1 verified: 3933 (recognition reference); text not read | conformance checklist, to be read before claiming conformance | M3 |
+| 2231 | Parameter value and encoded word extensions | Proposed Standard, current | obsoletes 2184; updates 2045, 2047, 2183 | 5 verified: 477, 478, 7326 (ABNF, applied), 590 (example semicolons, used in test); 476 editorial | §3 continuations; §4 charset, language, percent escapes; §5 language in words; §7 ABNF | M1, M3 |
+| 2183 | Content-Disposition | Proposed Standard, current | obsoletes 1806; updated by 2184, 2231 | 3 verified: 3847 (stray semicolon in example); 485, 1457 editorial | §2 syntax, disposition types, file name handling | M1 |
+| 6532 | Internationalized Email Headers | Proposed Standard, current | obsoletes 5335; updates 2045 | 1 verified: 3153 editorial | §3 UTF-8 in fields, 998 octets and 78 characters, message/global | M1, M3 |
+| 6657 | charset defaults for text types | Proposed Standard, current | updates 2046 | none | §3 subtype-specific defaults; §4 text/plain stays US-ASCII | M1 |
+| 6854 | group syntax in From and Sender | Proposed Standard, current | updates 5322 | none; text not read | address parsing | M2 |
+| 6530 | Internationalized Email framework | Proposed Standard, current | obsoletes 4952, 5504, 5825 | none; text not read | background for UTF-8 mail | - |
+| 3629 | UTF-8 | Internet Standard, current | obsoletes 2279 | none; text not read | the UTF-8 that `core::str` validates | M1 |
+
+Status, successors and "updated by" from `rfc_info`; errata from `rfc_errata` (verified ones).
+
+
+Out of scope, deliberately:
+
+- RFC 4289 (MIME Part Four, BCP 13): registration procedures; nothing to implement. Text not read.
+- RFC 6531 (SMTPUTF8): a transport extension; it belongs to `smtpkit`.
+- RFC 2646, 3798, 5147 and 8098, which `rfc_info` lists as updating RFC 2046: they concern particular media types,
+  not message structure. Not read, status not checked.
+- Obsolete predecessors (2822, 2184, 1521, 1522, 1590, 5335, 1806): replaced by the rows above.
+
+## mailkit-sasl
+
+| RFC | title | status | obsoletes / updated by | errata checked (which matter) | what we take from it | milestone |
+|---|---|---|---|---|---|---|
+| 4422 | Simple Authentication and Security Layer (SASL) | Proposed Standard | obsoletes 2222 | none | the exchange, initial response, success data, names; Appendix A is EXTERNAL (§3, §4, Appendix A read) | M1 |
+| 4616 | The PLAIN SASL Mechanism | Proposed Standard | updates 2595; updated by 8996 (TLS versions) | 1 verified, editorial | message, 255-octet minimum (§2, §4) | M1 |
+| 7628 | SASL Mechanisms for OAuth | Proposed Standard | none | 0 verified; 8564 reported (examples print `user=` where `a=` is meant, followed), 8637 reported (example tag) | OAUTHBEARER (§3, §4); OAUTH10A not built | M1 |
+| 6750 | OAuth 2.0 Bearer Token Usage | Proposed Standard | updated by 8996, 9700 | 0 verified, 4 on file | `b64token` syntax (§2.1); token issue and lifetime are the caller's | M1 |
+| 5802 | SCRAM SASL and GSS-API Mechanisms | Proposed Standard | updated by 7677, 9266 | 3 verified: 2640 (who may act as whom), 2651 (nonce parts are one or more characters), 2652 (refuse salts under 2); 3472 rejected | SCRAM (§2 to §7, §9) | M1 |
+| 7677 | SCRAM-SHA-256 and SCRAM-SHA-256-PLUS | Proposed Standard | updates 5802; updated by 9266 | none | SHA-256 variant, vector, 4096 floor (§3, §4) | M1 |
+| 9266 | Channel Bindings for TLS 1.3 | Proposed Standard | updates 5801, 5802, 5929, 7677 | none | `tls-exporter` is the binding over TLS 1.3 (§2 to §4); the data comes from the TLS layer | M1 |
+| 5929 | Channel Bindings for TLS | Proposed Standard | updated by 9266 | 0 verified, 1 on file | names `tls-unique`, `tls-server-end-point` only (text not read) | M1 |
+| 5801 | GS2 Mechanism Family | Proposed Standard | updated by 9266 | 2 verified, both GSS-API C bindings, not used | GS2 header and `saslname` (§4) | M1 |
+| 2104 | HMAC | Informational | updated by 6151 | 1 verified (not examined; cryptokit implements it) | via cryptokit | M1 |
+| 8018 | PKCS #5 v2.1 | Informational | obsoletes 2898; updated by 9579, 9879 | 4 verified (not examined) | `Hi()` is PBKDF2 with one block; implemented from RFC 5802 §2.2 (text of 8018 not read) | M1 |
+| 4505 | ANONYMOUS SASL Mechanism | Proposed Standard | obsoletes 2245 | none | trace string (§2, §3) | M2 |
+| 2195 | IMAP/POP AUTHorize Extension (CRAM-MD5) | Proposed Standard | obsoletes 2095 | none | §2 read; not built (SASL-D2). IANA usage: LIMITED | M2 |
+| 4013 | SASLprep | Proposed Standard, obsolete | obsoleted by 7613 | 1 verified (not examined) | what SCRAM's `Normalize` names (text not read) | M3 |
+| 8265 | PRECIS usernames and passwords | Proposed Standard | obsoletes 7613 (which obsoleted 4013) | 0 verified, 1 on file | OpaqueString (§4.2), for SASL-D3 | M3 |
+
+SASL rows (checked 2026-12-12 with `rfc_info` and `rfc_errata`).
+
+
+Deliberately out of scope:
+
+- DIGEST-MD5 (RFC 2831): moved to Historic by RFC 6331; no mail deployment should be offered it.
+- GSSAPI and GS2 mechanisms, NTLM: need a Kerberos or NTLM stack the portfolio does not have.
+- SASL security layers (RFC 4422 §3.7): none of the mechanisms here negotiates one; TLS does that work.
+- OAUTH10A (RFC 7628 §3.3): signed requests, no mail provider demand known to us (not verified).
+
+Sources that are not RFCs (not in primarysource; read on the web 2026-12-12):
+
+- LOGIN: draft-murchison-sasl-login-00, expired 2003 individual draft,
+  <https://www.ietf.org/archive/id/draft-murchison-sasl-login-00.txt>. The server speaks first.
+- XOAUTH2: <https://developers.google.com/workspace/gmail/imap/xoauth2-protocol>. No search of the primarysource
+  RFC, Open Specifications or draft collections found it.
+- IANA SASL Mechanisms registry, <https://www.iana.org/assignments/sasl-mechanisms/sasl-mechanisms.xhtml> (the
+  registry is not imported into primarysource): PLAIN, EXTERNAL, ANONYMOUS, OAUTHBEARER, SCRAM COMMON; CRAM-MD5
+  LIMITED; LOGIN, DIGEST-MD5, XOAUTH, XOAUTH2 OBSOLETE.

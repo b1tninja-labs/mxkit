@@ -1,0 +1,94 @@
+# mailkit: what the mail protocol kits share
+
+Written 2026-12-12.
+
+## The family
+
+| Repository | What | Order |
+|---|---|---|
+| `smtpkit` | SMTP client and server protocol | first: the hosted server |
+| `mailkit` (this) | lines, dot-stuffing, base64, message and MIME, SASL | as the server needs it |
+| `pop3kit` | POP3 client and server protocol | after the SMTP server |
+| `imapkit` | IMAP protocol | after the SMTP server |
+| `mxweb` | optional webmail in Python, a plan directory | after the server stores mail |
+
+Rust, sans-I/O, no `unsafe`, no third-party dependency: the convention of the sibling kits (`httpkit`, `dnskit`,
+`tlskit`, `sshkit`). One repository per protocol, and one workspace for what two or more of them share.
+
+## Reused, and missing
+
+| Need | Sibling | State on 2026-12-12 |
+|---|---|---|
+| HMAC, SHA-1, SHA-256 | `cryptokit` | used by `mailkit-sasl` |
+| PBKDF2 | `cryptokit` | open row there; `Hi()` is written in `mailkit-sasl` |
+| TLS for STARTTLS | `tlskit` | not used yet; its README calls its server roles test peers |
+| DNS, MX lookup | `dnskit` | not used yet |
+| IDNA for internationalised addresses | `certpath` has Rust code, `idnawire` is Python | no Rust kit to depend on |
+| Unicode tables for SASLprep or PRECIS | none | missing |
+| MD5 for CRAM-MD5 | `cryptokit`, opt-in feature | not enabled |
+
+## The web interface
+
+Optional and outside the Rust build: `../mxweb/PLAN.md`. It runs as WSGI, with `rustgi` (the owner's choice) as an
+optional extra. No crate here depends on Python or on a web framework.
+
+## mailkit-message: design
+
+Internet message format and MIME, `no_std` with `alloc`, sans-I/O, over `mailkit-core` only.
+
+| Module | Holds |
+|---|---|
+| `header` | `HeaderReader` (incremental, built on `LineBuffer`), `parse` for a complete entity, `Header`/`Field`, `write_field` |
+| `mime` | `ContentType`, `Disposition`, RFC 2231 parameters |
+| `transfer` | `TransferEncoding`, quoted-printable both ways, base64 bodies |
+| `encoded_word` | decode for `*text` fields, one word at a time, and encode |
+| `multipart` | `split` and the `Entity` tree |
+| `charset` | US-ASCII, UTF-8, ISO-8859-1 |
+
+Choices that shape the API:
+
+- **Octets first.** A `Field` keeps what arrived, folding included, because signatures and forwarding need it.
+  Text is a view derived from it. Bodies are borrowed from the caller's buffer; only header sections are copied.
+- **Report, do not guess.** Unknown charsets and encodings keep their octets or their literal text and are named.
+  Damaged transfer encodings still decode, with a flag, because a reader has to show something.
+- **Refuse what two readers would split differently.** Bare CR or LF in headers, repeated Content-Type, repeated
+  parameters, an encoded multipart and near-miss delimiter lines are errors, not repairs.
+- **Every growth has a bound.** `Limits` (line, section, fields), `MAX_PARAMETERS`, `EntityLimits` (depth, parts)
+  with `DEPTH_CEILING` above any caller's setting. Decoders never produce more than they are given.
+- **Writing is separate from parsing.** The writers refuse controls, so decoded input cannot be echoed back into
+  a new header line.
+
+Not yet: address lists, dates, message identifiers, encoded words in phrases and comments, writing parameters and
+composing multiparts (M2 and M3 rows).
+
+## `mailkit-sasl`: SASL mechanisms
+
+Mechanism octets only. The protocol crate carries the mechanism name, the base64 form (`mailkit_core::base64`), the
+empty-response and no-response spellings (`=` in SMTP and IMAP), the abort line `*`, and the outcome.
+
+**Client.** One trait, `ClientMechanism`: `name`, `initial_response` (`None` for a server-first mechanism), `respond`,
+`success(additional_data)`. A client-first mechanism also answers the empty challenge, so a protocol without an
+initial-response field needs no special case. A session is authenticated only when `success` returns `Ok`: for SCRAM
+that requires the server's signature, whether it came as success data or as a last challenge (answered empty). Any
+error ends the mechanism for good.
+
+**Server.** No common trait, because each mechanism needs a different lookup: `PlainRequest::parse`,
+`external_authzid`, `OAuthRequest::parse` with `oauth_error_result`, and the `ScramServer` machine
+(`client_first`, `server_first(credentials)`, `client_final`). Authorization (may this user act as that identity) is
+always the caller's.
+
+**Secrets.** Responses and passwords are `Secret`: redacted `Debug`, overwritten on drop (best effort). Errors carry
+fixed strings and SCRAM's own `e=` values, never input. Proofs and signatures are compared with
+`cryptokit::ct::eq`.
+
+**Randomness and channel binding** come from the caller: nonces are arguments (16 to 256 printable characters), and
+`-PLUS` takes the binding type and data from the TLS layer.
+
+**Limits.** 1024 octets per identity or password, 8 KiB per SCRAM message, 32 KiB per OAUTHBEARER request, 16 KiB per
+token, iteration counts 4096 to 1,000,000 (adjustable).
+
+**Stricter than the RFCs, on purpose.** CR and LF are refused in PLAIN and EXTERNAL identities and passwords,
+received ones included. SCRAM takes printable ASCII only, because SASLprep is not implemented.
+
+**Crypto.** HMAC, SHA-1 and SHA-256 are `cryptokit`'s. `Hi()` is written here over its HMAC (cryptokit's PBKDF2 row
+is open).
