@@ -10,6 +10,9 @@
 //! * [`encoded_word`]: the `=?charset?encoding?text?=` form in header text.
 //! * [`multipart`]: splitting a multipart body and walking an entity tree.
 //! * [`address`]: mailbox and address lists, groups included.
+//! * [`date`]: date and time values.
+//! * [`id`]: message identifiers.
+//! * [`occurrence`]: how often each field may occur.
 //! * [`structured`]: the error and limits the structured field parsers share.
 //! * [`charset`]: the three charsets this crate decodes itself; anything else is reported, not guessed.
 //!
@@ -28,9 +31,12 @@ extern crate alloc;
 
 pub mod address;
 pub mod charset;
+pub mod date;
 pub mod encoded_word;
 pub mod header;
+pub mod id;
 pub mod mime;
 pub mod multipart;
+pub mod occurrence;
 pub mod structured;
 pub mod transfer;

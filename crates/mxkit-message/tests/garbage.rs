@@ -2,10 +2,13 @@
 
 use mxkit_message::address::{parse_address, parse_address_list};
 use mxkit_message::charset::Charset;
+use mxkit_message::date::parse_date_time;
 use mxkit_message::encoded_word::{decode_comment, decode_phrase, decode_unstructured, encode};
 use mxkit_message::header::{HeaderReader, Limits, Text, parse, write_field};
+use mxkit_message::id::{parse_message_id, parse_message_ids};
 use mxkit_message::mime::{ContentType, Disposition};
 use mxkit_message::multipart::{Entity, EntityLimits, split};
+use mxkit_message::occurrence::check_occurrences;
 use mxkit_message::structured::ListLimits;
 use mxkit_message::transfer::{TransferEncoding, decode_base64, decode_quoted_printable};
 
@@ -35,6 +38,12 @@ const PIECES: &[&[u8]] = &[
     b")",
     b"/",
     b"-",
+    b"+",
+    b"Jan ",
+    b"Mon",
+    b"1997",
+    b"09:55",
+    b"From: ",
     b"_",
     b"--",
     b"--b",
@@ -94,6 +103,13 @@ fn no_input_panics() {
         let _ = decode_phrase(&input);
         let _ = parse_address_list(&input, &ListLimits::default());
         let _ = parse_address(&input, &ListLimits::default());
+        let _ = parse_date_time(&input);
+        let _ = parse_date_time(&[b"1 Jan 2021 ".as_slice(), &input].concat());
+        let _ = parse_message_id(&input, &ListLimits::default());
+        let _ = parse_message_ids(&input, &ListLimits::default());
+        if let Ok((header, _)) = parse(&input, &Limits::default()) {
+            let _ = check_occurrences(&header);
+        }
         let _ = split(&input, "b", 3);
         let _ = Entity::parse(&input, &EntityLimits::default());
         let multi = [
