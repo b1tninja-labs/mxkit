@@ -126,9 +126,10 @@ impl LineBuffer {
             dropped,
             max: Some(max),
         }) = self.long
-            && !self.skip(dropped, max)?
         {
-            return Ok(None);
+            if !self.skip(dropped, max)? {
+                return Ok(None);
+            }
         }
         let pending = &self.buf[self.start..];
         let mut i = self.scanned;
