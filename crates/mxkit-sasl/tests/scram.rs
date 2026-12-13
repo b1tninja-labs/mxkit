@@ -533,3 +533,61 @@ fn debug_and_errors_hold_no_secret() {
     let shown = format!("{:?}{c:?}", asked(v));
     assert!(!shown.contains("pencil") && !shown.contains("v0X8"));
 }
+
+#[test]
+fn scram_decoy_credentials() {
+    let secret = b"0123456789abcdef";
+    let decoy = |name: &str| ScramCredentials::decoy(ScramHash::Sha256, secret, name, 16, 4096);
+    let alice = decoy("alice").unwrap();
+    assert_eq!(alice.salt().len(), 16);
+    assert_eq!(alice.iterations(), 4096);
+    // Stable for one name, different between names, secrets and hashes.
+    assert_eq!(decoy("alice").unwrap().salt(), alice.salt());
+    assert_ne!(decoy("bob").unwrap().salt(), alice.salt());
+    let other = ScramCredentials::decoy(ScramHash::Sha256, b"fedcba9876543210", "alice", 16, 4096);
+    assert_ne!(other.unwrap().salt(), alice.salt());
+    let sha1 = ScramCredentials::decoy(ScramHash::Sha1, secret, "alice", 16, 4096).unwrap();
+    assert_ne!(sha1.salt(), alice.salt());
+    assert_eq!(sha1.stored_key().len(), 20);
+    assert_eq!(alice.stored_key().len(), 32);
+    assert_ne!(alice.stored_key(), alice.server_key());
+    // A salt longer than one hash does not repeat itself.
+    let long = ScramCredentials::decoy(ScramHash::Sha1, secret, "alice", 1024, 1).unwrap();
+    assert_eq!(long.salt().len(), 1024);
+    assert_ne!(long.salt()[..20], long.salt()[20..40]);
+
+    // The exchange runs like any other and ends in invalid-proof, whatever password is tried.
+    let mechanism = ScramMechanism::from_name("SCRAM-SHA-256").unwrap();
+    for password in ["pencil", "alice", "0123456789abcdef"] {
+        let nonce = "rOprNGfwEbeRWgbNEkqO";
+        let mut client = ScramClient::new(ScramHash::Sha256, "alice", password, nonce).unwrap();
+        let mut server = ScramServer::new(mechanism, "%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0").unwrap();
+        let first = client.initial_response().unwrap().unwrap();
+        let identity = server.client_first(first.as_bytes()).unwrap();
+        let asked = server
+            .server_first(&decoy(&identity.username).unwrap())
+            .unwrap();
+        let last = client.respond(&asked).unwrap();
+        assert_eq!(
+            server.client_final(last.as_bytes()),
+            Err(Error::Scram(ScramFailure::InvalidProof))
+        );
+    }
+
+    let refused = |secret: &[u8], salt, iterations| {
+        ScramCredentials::decoy(ScramHash::Sha1, secret, "a", salt, iterations).unwrap_err()
+    };
+    assert_eq!(refused(b"short", 16, 4096), Error::Value("decoy secret"));
+    assert_eq!(refused(secret, 1, 4096), Error::Value("salt"));
+    assert_eq!(refused(secret, 1025, 4096), Error::Value("salt"));
+    assert_eq!(refused(secret, 16, 0), Error::Iterations);
+    assert_eq!(
+        refused(secret, 16, DEFAULT_MAX_ITERATIONS + 1),
+        Error::Iterations
+    );
+    let shown = format!("{alice:?}");
+    assert!(
+        !shown.contains("alice") && !shown.contains("salt"),
+        "{shown}"
+    );
+}

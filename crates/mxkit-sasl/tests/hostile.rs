@@ -2,7 +2,7 @@
 
 use mxkit_sasl::{
     ClientMechanism, OAuthBearerClient, OAuthRequest, PlainRequest, ScramClient, ScramCredentials,
-    ScramHash, ScramMechanism, ScramServer, external_authzid,
+    ScramHash, ScramMechanism, ScramServer, Selector, anonymous_trace, external_authzid,
 };
 
 struct XorShift(u64);
@@ -71,6 +71,10 @@ fn garbage_never_panics() {
         let input = garbage(&mut rng);
         let _ = PlainRequest::parse(&input);
         let _ = external_authzid(&input);
+        let _ = anonymous_trace(&input);
+        let names = String::from_utf8_lossy(&input);
+        let everything = Selector::new().tls().channel_binding().password();
+        let _ = everything.select(names.split(','));
         let _ = OAuthRequest::parse(&input);
         let mut framed = b"n,,\x01".to_vec();
         framed.extend_from_slice(&input);

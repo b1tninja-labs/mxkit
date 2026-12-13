@@ -5,8 +5,10 @@
 //! reports the outcome.
 //!
 //! On the client side every mechanism is a [`ClientMechanism`]. On the server side each mechanism has its own
-//! type, since what the server must look up differs: [`PlainRequest`], [`external_authzid`], [`OAuthRequest`] and
-//! [`ScramServer`].
+//! type, since what the server must look up differs: [`PlainRequest`], [`external_authzid`], [`anonymous_trace`],
+//! [`OAuthRequest`] and [`ScramServer`].
+//!
+//! [`Selector`] chooses a mechanism from the list a server advertises.
 //!
 //! Nothing here does I/O, reads a clock or draws random numbers: the caller supplies nonces. PLAIN and
 //! OAUTHBEARER send a reusable secret, so the protocol crate must run them over TLS; the others should too.
@@ -25,6 +27,7 @@
 
 extern crate alloc;
 
+mod anonymous;
 mod client;
 mod error;
 mod external;
@@ -32,8 +35,10 @@ mod oauth;
 mod plain;
 mod scram;
 mod secret;
+mod select;
 mod value;
 
+pub use anonymous::{AnonymousClient, anonymous_trace};
 pub use client::ClientMechanism;
 pub use error::{Error, ScramFailure};
 pub use external::{ExternalClient, external_authzid};
@@ -44,4 +49,5 @@ pub use scram::{
     ScramCredentials, ScramHash, ScramIdentity, ScramMechanism, ScramServer,
 };
 pub use secret::Secret;
+pub use select::{Selected, Selector};
 pub use value::MAX_FIELD;

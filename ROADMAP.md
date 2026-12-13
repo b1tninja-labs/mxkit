@@ -5,7 +5,7 @@ Written 2026-12-12. The shared layer of the mail kits: `mxkit-core`, `mxkit-mess
 Obligation cell. `[ok]` means the named test passes and would fail if the behaviour regressed; `[open]` means unbuilt,
 with an `#[ignore]` stub. `crates/mxkit-core/tests/roadmap_rows.rs` checks both.
 
-Count: **96 rows are `[ok]`, 7 are `[open]`**.
+Count: **99 rows are `[ok]`, 4 are `[open]`**.
 
 ## Order across the mail family
 
@@ -172,12 +172,12 @@ from this workspace (header writing for the trace field, SASL for submission), c
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [open] | `sasl.select`: pick a mechanism from the advertised list, preferring -PLUS and never a cleartext one without TLS | RFC 5802 §6, §9 | `crates/mxkit-sasl/tests/roadmap_stubs.rs::mechanism_selection` |
+| [ok] | `sasl.select`: pick a mechanism from the advertised list, preferring -PLUS and never a cleartext one without TLS | RFC 5802 §6, §9; RFC 4422 §3.1 | `crates/mxkit-sasl/tests/select.rs::mechanism_selection` |
 | [open] | `sasl.login.client`: the obsolete LOGIN mechanism, off unless the caller asks for it | draft-murchison-sasl-login-00 (expired, read on the IETF archive) | `crates/mxkit-sasl/tests/roadmap_stubs.rs::login_client` |
 | [open] | `sasl.xoauth2.client`: the vendor XOAUTH2 mechanism and its empty answer to an error | Google "XOAUTH2 mechanism" page (not an RFC, not in primarysource) | `crates/mxkit-sasl/tests/roadmap_stubs.rs::xoauth2_client` |
-| [open] | `sasl.anonymous`: ANONYMOUS with its trace string, both sides | RFC 4505 §2, §3 | `crates/mxkit-sasl/tests/roadmap_stubs.rs::anonymous` |
+| [ok] | `sasl.anonymous`: ANONYMOUS with its trace string, both sides; right-to-left text is refused | RFC 4505 §2, §3; RFC 3454 tables C and D.1 | `crates/mxkit-sasl/tests/anonymous.rs::anonymous` |
 | [open] | `sasl.cram-md5.client`: CRAM-MD5 for old servers (needs cryptokit's md5 feature) | RFC 2195 §2 | `crates/mxkit-sasl/tests/roadmap_stubs.rs::cram_md5_client` |
-| [open] | `sasl.scram.decoy`: a server answers an unknown user with stable made-up credentials | RFC 5802 §7 (unknown-user), §9 | `crates/mxkit-sasl/tests/roadmap_stubs.rs::scram_decoy_credentials` |
+| [ok] | `sasl.scram.decoy`: a server answers an unknown user with stable made-up credentials | RFC 5802 §7 (unknown-user), §9 | `crates/mxkit-sasl/tests/scram.rs::scram_decoy_credentials` |
 
 ## SASL M3: internationalised strings
 

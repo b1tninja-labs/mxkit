@@ -31,6 +31,8 @@ const MAX_NONCE: usize = 256;
 /// RFC 5802 erratum 2652 recommends refusing salts shorter than 2.
 const MIN_SALT: usize = 2;
 const MAX_SALT: usize = 1024;
+/// The shortest secret [`ScramCredentials::decoy`] takes.
+const MIN_DECOY_SECRET: usize = 16;
 const MAX_BINDING_DATA: usize = 1024;
 const MAX_BINDING_NAME: usize = 64;
 
@@ -555,6 +557,69 @@ impl ScramCredentials {
         })
     }
 
+    /// Made-up credentials for a user the server does not have, so that the exchange for one runs like any
+    /// other and ends in [`ScramFailure::InvalidProof`] (RFC 5802 sections 7 and 9).
+    ///
+    /// The salt and keys are HMACs of `username` under `server_secret`: the same name gets the same salt every
+    /// time, as a real one would, and no password matches the keys. `server_secret` is at least 16 random
+    /// octets that are used for nothing else and stay the same across restarts and servers; a changed salt
+    /// gives a made-up user away. Give `salt_len` and `iterations` as real users have them, and pass the name
+    /// normalised the way the lookup of real users normalises it. To keep the two cases alike in time, make
+    /// these credentials before looking the user up, whether or not the lookup then succeeds.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Value`] for a secret under 16 octets or a `salt_len` outside 2 to 1024;
+    /// [`Error::Iterations`] for zero or more than [`DEFAULT_MAX_ITERATIONS`].
+    pub fn decoy(
+        hash: ScramHash,
+        server_secret: &[u8],
+        username: &str,
+        salt_len: usize,
+        iterations: u32,
+    ) -> Result<Self, Error> {
+        if server_secret.len() < MIN_DECOY_SECRET {
+            return Err(Error::Value("decoy secret"));
+        }
+        if !(MIN_SALT..=MAX_SALT).contains(&salt_len) {
+            return Err(Error::Value("salt"));
+        }
+        if !(1..=DEFAULT_MAX_ITERATIONS).contains(&iterations) {
+            return Err(Error::Iterations);
+        }
+        // One value per purpose, hash and block. The name comes last, so no two inputs run together.
+        let derive = |purpose: &[u8], block: u8| {
+            let name = ScramMechanism { hash, plus: false }.name();
+            let input = [
+                b"mxkit decoy\0".as_slice(),
+                purpose,
+                b"\0",
+                name.as_bytes(),
+                b"\0",
+                &[block],
+                username.as_bytes(),
+            ]
+            .concat();
+            hash.hmac(server_secret, &input)
+        };
+        let mut salt = Vec::with_capacity(salt_len);
+        for block in 0..=u8::MAX {
+            if salt.len() >= salt_len {
+                break;
+            }
+            let octets = derive(b"salt", block);
+            let take = octets.as_bytes().len().min(salt_len - salt.len());
+            salt.extend_from_slice(&octets.as_bytes()[..take]);
+        }
+        Ok(Self {
+            hash,
+            salt,
+            iterations,
+            stored_key: Secret::join(&[derive(b"stored key", 0).as_bytes()]),
+            server_key: Secret::join(&[derive(b"server key", 0).as_bytes()]),
+        })
+    }
+
     /// The salt.
     #[must_use]
     pub fn salt(&self) -> &[u8] {
@@ -594,8 +659,8 @@ pub struct ScramIdentity {
 ///
 /// The server decides whether the user may act as the `authzid` (erratum 2640), and refuses by not sending the
 /// final message. On an error it may send `e=` and [`Error::scram_failure`], or just fail the exchange
-/// (RFC 5802 section 5.1). To avoid telling who has an account, answer an unknown user with made-up credentials
-/// whose salt is the same each time for that name, and let the proof fail.
+/// (RFC 5802 section 5.1). To avoid telling who has an account, answer an unknown user with
+/// [`ScramCredentials::decoy`] and let the proof fail.
 pub struct ScramServer {
     mechanism: ScramMechanism,
     nonce: String,
