@@ -5,7 +5,7 @@ Written 2026-12-12. The shared layer of the mail kits: `mxkit-core`, `mxkit-mess
 Obligation cell. `[ok]` means the named test passes and would fail if the behaviour regressed; `[open]` means unbuilt,
 with an `#[ignore]` stub. `crates/mxkit-core/tests/roadmap_rows.rs` checks both.
 
-Count: **87 rows are `[ok]`, 16 are `[open]`**.
+Count: **88 rows are `[ok]`, 15 are `[open]`**.
 
 ## Order across the mail family
 
@@ -29,7 +29,7 @@ from this workspace (header writing for the trace field, SASL for submission), c
 | [ok] | `core.line.crlf`: a line ends at CRLF and reads the same however the octets are split | RFC 5321 §2.3.8 | `crates/mxkit-core/tests/line.rs::crlf_lines_survive_any_split` |
 | [ok] | `core.line.bare`: a bare CR or LF is refused and the buffer stays refused | RFC 5321 §2.3.8, §4.1.1.4 | `crates/mxkit-core/tests/line.rs::bare_cr_and_lf_are_refused_for_good` |
 | [ok] | `core.line.limit`: a line over the caller's limit is refused without waiting for its end | RFC 5321 §2.3.8 | `crates/mxkit-core/tests/line.rs::the_limit_counts_crlf_and_needs_no_terminator_to_trip` |
-| [open] | `core.line.recover`: after an over-long line a caller can discard to the next CRLF and go on, bare CR and LF still refused, so a server can answer 500 instead of closing | RFC 5321 §4.5.3.1.9 | `crates/mxkit-core/tests/roadmap_stubs.rs::line_recover` |
+| [ok] | `core.line.recover`: after an over-long line a caller can discard to the next CRLF and go on, bare CR and LF still refused, so a server can answer 500 instead of closing | RFC 5321 §4.5.3.1.9 | `crates/mxkit-core/tests/line.rs::an_over_long_line_can_be_discarded_and_reading_goes_on` |
 | [ok] | `core.line.take`: counted octets can be taken raw between lines, and the unread count is visible for the STARTTLS check | RFC 5321 §2.3.8 | `crates/mxkit-core/tests/line.rs::take_returns_raw_octets_and_line_reading_resumes` |
 | [ok] | `core.line.debug`: the debug form of the input buffer never holds buffered octets | AGENTS.md invariant 7 | `crates/mxkit-core/tests/line.rs::debug_output_never_holds_buffered_octets` |
 | [ok] | `core.dot.stuff`: a leading dot is doubled and the block ends with a dot line | RFC 5321 §4.5.2, RFC 1939 §3 | `crates/mxkit-core/tests/dot.rs::leading_dots_are_doubled_and_the_block_is_terminated` |
