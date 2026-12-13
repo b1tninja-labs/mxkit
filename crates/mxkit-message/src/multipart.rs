@@ -49,7 +49,8 @@ pub enum MultipartError {
     DuplicateField,
     /// The `Content-Transfer-Encoding` field is not a token.
     TransferField(MimeError),
-    /// A multipart is labelled quoted-printable or base64, which RFC 2045 section 6.4 forbids.
+    /// A multipart, or a `message/rfc822` being walked into, is labelled quoted-printable or base64, which
+    /// RFC 2045 section 6.4 forbids.
     EncodedMultipart,
 }
 
@@ -64,7 +65,7 @@ impl fmt::Display for MultipartError {
             Self::Header(e) => e.fmt(f),
             Self::DuplicateField => DuplicateField.fmt(f),
             Self::TransferField(e) => e.fmt(f),
-            Self::EncodedMultipart => f.write_str("transfer encoding on a multipart"),
+            Self::EncodedMultipart => f.write_str("transfer encoding on a composite type"),
         }
     }
 }
@@ -81,6 +82,74 @@ impl From<DuplicateField> for MultipartError {
     fn from(_: DuplicateField) -> Self {
         Self::DuplicateField
     }
+}
+
+/// Why a multipart body could not be composed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ComposeError {
+    /// The boundary is not one the grammar allows.
+    Boundary,
+    /// There is no part; the grammar asks for at least one.
+    NoParts,
+    /// A part holds `--boundary` at the start of a line.
+    BoundaryInPart {
+        /// Which part, from 0.
+        part: usize,
+    },
+}
+
+impl fmt::Display for ComposeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Boundary => f.write_str("invalid multipart boundary"),
+            Self::NoParts => f.write_str("a multipart needs a part"),
+            Self::BoundaryInPart { part } => write!(f, "part {part} holds the boundary"),
+        }
+    }
+}
+
+impl core::error::Error for ComposeError {}
+
+/// Compose a multipart body from complete parts, each its header section, an empty line and its body.
+///
+/// The body has no preamble, epilogue or transport padding, and ends with the closing delimiter and CRLF.
+/// [`split`] returns the parts exactly as given. `boundary` comes from the caller, who makes it unlikely to
+/// occur: this crate has no random source, and refuses rather than changes it when a part holds it. Label the
+/// result with it, for instance with [`compose_content_type`](crate::mime::compose_content_type). The parts'
+/// own line ends and line lengths are not checked.
+///
+/// # Errors
+///
+/// [`ComposeError`].
+pub fn compose(parts: &[&[u8]], boundary: &str) -> Result<Vec<u8>, ComposeError> {
+    if !is_boundary(boundary.as_bytes()) {
+        return Err(ComposeError::Boundary);
+    }
+    if parts.is_empty() {
+        return Err(ComposeError::NoParts);
+    }
+    let mut dashes = Vec::with_capacity(boundary.len() + 2);
+    dashes.extend_from_slice(b"--");
+    dashes.extend_from_slice(boundary.as_bytes());
+
+    let mut out = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        // A bare CR or LF counts as a line start too: [`split`] refuses a delimiter after one.
+        let held = (0..part.len()).any(|at| {
+            (at == 0 || matches!(part[at - 1], b'\r' | b'\n')) && part[at..].starts_with(&dashes)
+        });
+        if held {
+            return Err(ComposeError::BoundaryInPart { part: i });
+        }
+        out.extend_from_slice(&dashes);
+        out.extend_from_slice(b"\r\n");
+        out.extend_from_slice(part);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(&dashes);
+    out.extend_from_slice(b"--\r\n");
+    Ok(out)
 }
 
 /// A multipart body taken apart.
@@ -187,9 +256,9 @@ fn push_part<'a>(
 pub struct EntityLimits {
     /// For each header section.
     pub header: Limits,
-    /// How many multiparts may enclose one another, at most [`DEPTH_CEILING`].
+    /// How many multiparts and encapsulated messages may enclose one another, at most [`DEPTH_CEILING`].
     pub max_depth: usize,
-    /// How many body parts the whole tree may hold.
+    /// How many body parts and encapsulated messages the whole tree may hold.
     pub max_parts: usize,
 }
 
@@ -205,7 +274,8 @@ impl Default for EntityLimits {
 
 /// A message or body part, with the parts of a multipart below it.
 ///
-/// An encapsulated `message/rfc822` is left as a body; parse it again to look inside, counting the depth.
+/// [`parse`](Self::parse) leaves an encapsulated message as a body;
+/// [`parse_with_messages`](Self::parse_with_messages) walks into it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entity<'a> {
     /// The header section.
@@ -218,7 +288,7 @@ pub struct Entity<'a> {
     pub encoding: TransferEncoding,
     /// The body as received, still encoded.
     pub body: &'a [u8],
-    /// The parts, when this is a multipart.
+    /// The parts, when this is a multipart; for an encapsulated message that was walked into, the message.
     pub parts: Vec<Entity<'a>>,
     /// For a multipart, whether the closing delimiter was there; otherwise `true`.
     pub closed: bool,
@@ -231,8 +301,35 @@ impl<'a> Entity<'a> {
     ///
     /// [`MultipartError`].
     pub fn parse(octets: &'a [u8], limits: &EntityLimits) -> Result<Self, MultipartError> {
-        let mut parts = 0;
-        Self::walk(octets, limits, ContentType::text_plain(), 0, &mut parts)
+        let mut walk = Walk {
+            limits,
+            messages: false,
+            parts: 0,
+        };
+        walk.entity(octets, ContentType::text_plain(), 0)
+    }
+
+    /// As [`parse`](Self::parse), and walk into `message/rfc822` and `message/global` as well: such an entity
+    /// gets the encapsulated message as its only part. Each counts against [`EntityLimits::max_depth`] and
+    /// [`EntityLimits::max_parts`] like a multipart and a part.
+    ///
+    /// A `message/global` body in quoted-printable or base64, which RFC 6532 section 3.7 allows, stays a body,
+    /// since decoded octets cannot be borrowed: decode it with [`decoded_body`](Self::decoded_body) and parse
+    /// the result, with a smaller depth.
+    ///
+    /// # Errors
+    ///
+    /// [`MultipartError`].
+    pub fn parse_with_messages(
+        octets: &'a [u8],
+        limits: &EntityLimits,
+    ) -> Result<Self, MultipartError> {
+        let mut walk = Walk {
+            limits,
+            messages: true,
+            parts: 0,
+        };
+        walk.entity(octets, ContentType::text_plain(), 0)
     }
 
     /// The body with its transfer encoding undone.
@@ -243,15 +340,33 @@ impl<'a> Entity<'a> {
     pub fn decoded_body(&self) -> Result<Decoded, UnknownEncoding> {
         self.encoding.decode(self.body)
     }
+}
 
-    fn walk(
+/// The state of one walk over an entity tree.
+struct Walk<'l> {
+    limits: &'l EntityLimits,
+    /// Whether to walk into encapsulated messages.
+    messages: bool,
+    /// Parts and encapsulated messages counted so far.
+    parts: usize,
+}
+
+impl Walk<'_> {
+    fn deeper(&self, depth: usize) -> Result<usize, MultipartError> {
+        let limit = self.limits.max_depth.min(DEPTH_CEILING);
+        if depth >= limit {
+            return Err(MultipartError::TooDeep { limit });
+        }
+        Ok(depth + 1)
+    }
+
+    fn entity<'a>(
+        &mut self,
         octets: &'a [u8],
-        limits: &EntityLimits,
         default: ContentType,
         depth: usize,
-        count: &mut usize,
-    ) -> Result<Self, MultipartError> {
-        let (header, body) = header::parse(octets, &limits.header)?;
+    ) -> Result<Entity<'a>, MultipartError> {
+        let (header, body) = header::parse(octets, &self.limits.header)?;
         let (content_type, content_type_invalid) = match header.get_unique("Content-Type")? {
             None => (default, false),
             Some(field) => match ContentType::parse(&field.value()) {
@@ -265,7 +380,7 @@ impl<'a> Entity<'a> {
                 TransferEncoding::parse(&field.value()).map_err(MultipartError::TransferField)?
             }
         };
-        let mut entity = Self {
+        let mut entity = Entity {
             header,
             content_type,
             content_type_invalid,
@@ -275,30 +390,39 @@ impl<'a> Entity<'a> {
             closed: true,
         };
         // An unknown encoding makes the entity opaque (RFC 2045 section 6.4).
-        if entity.content_type.main != "multipart"
-            || matches!(entity.encoding, TransferEncoding::Other(_))
-        {
+        if matches!(entity.encoding, TransferEncoding::Other(_)) {
             return Ok(entity);
         }
+        match (
+            entity.content_type.main.as_str(),
+            entity.content_type.sub.as_str(),
+        ) {
+            ("multipart", _) => self.multipart(&mut entity, depth)?,
+            ("message", "rfc822" | "global") if self.messages => {
+                self.message(&mut entity, depth)?;
+            }
+            _ => {}
+        }
+        Ok(entity)
+    }
+
+    fn multipart(&mut self, entity: &mut Entity<'_>, depth: usize) -> Result<(), MultipartError> {
         if !entity.encoding.is_identity() {
             return Err(MultipartError::EncodedMultipart);
         }
-        let max_depth = limits.max_depth.min(DEPTH_CEILING);
-        if depth >= max_depth {
-            return Err(MultipartError::TooDeep { limit: max_depth });
-        }
+        let inside = self.deeper(depth)?;
         let boundary = entity
             .content_type
             .boundary()
             .ok_or(MultipartError::Boundary)?;
-        let left = limits.max_parts - *count;
-        let split = split(body, boundary, left).map_err(|e| match e {
-            MultipartError::TooManyParts { .. } => MultipartError::TooManyParts {
-                limit: limits.max_parts,
-            },
+        let max_parts = self.limits.max_parts;
+        let split = split(entity.body, boundary, max_parts - self.parts).map_err(|e| match e {
+            MultipartError::TooManyParts { .. } => {
+                MultipartError::TooManyParts { limit: max_parts }
+            }
             other => other,
         })?;
-        *count += split.parts.len();
+        self.parts += split.parts.len();
         entity.closed = split.closed;
         let digest = entity.content_type.sub == "digest";
         for part in split.parts {
@@ -307,10 +431,29 @@ impl<'a> Entity<'a> {
             } else {
                 ContentType::text_plain()
             };
-            entity
-                .parts
-                .push(Self::walk(part, limits, default, depth + 1, count)?);
+            entity.parts.push(self.entity(part, default, inside)?);
         }
-        Ok(entity)
+        Ok(())
+    }
+
+    fn message(&mut self, entity: &mut Entity<'_>, depth: usize) -> Result<(), MultipartError> {
+        if !entity.encoding.is_identity() {
+            // RFC 6532 section 3.7 lets `message/global` be encoded.
+            return if entity.content_type.sub == "global" {
+                Ok(())
+            } else {
+                Err(MultipartError::EncodedMultipart)
+            };
+        }
+        let inside = self.deeper(depth)?;
+        if self.parts >= self.limits.max_parts {
+            return Err(MultipartError::TooManyParts {
+                limit: self.limits.max_parts,
+            });
+        }
+        self.parts += 1;
+        let message = self.entity(entity.body, ContentType::text_plain(), inside)?;
+        entity.parts.push(message);
+        Ok(())
     }
 }

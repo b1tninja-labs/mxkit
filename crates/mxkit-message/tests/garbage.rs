@@ -6,8 +6,8 @@ use mxkit_message::date::parse_date_time;
 use mxkit_message::encoded_word::{decode_comment, decode_phrase, decode_unstructured, encode};
 use mxkit_message::header::{HeaderReader, Limits, Text, parse, write_field};
 use mxkit_message::id::{parse_message_id, parse_message_ids};
-use mxkit_message::mime::{ContentType, Disposition};
-use mxkit_message::multipart::{Entity, EntityLimits, split};
+use mxkit_message::mime::{ContentType, Disposition, compose_content_type};
+use mxkit_message::multipart::{Entity, EntityLimits, compose, split};
 use mxkit_message::occurrence::check_occurrences;
 use mxkit_message::structured::ListLimits;
 use mxkit_message::transfer::{TransferEncoding, decode_base64, decode_quoted_printable};
@@ -118,9 +118,19 @@ fn no_input_panics() {
         ]
         .concat();
         let _ = Entity::parse(&multi, &EntityLimits::default());
+        let _ = Entity::parse_with_messages(&input, &EntityLimits::default());
+        let wrapped = [b"Content-Type: message/rfc822\r\n\r\n".as_slice(), &multi].concat();
+        let _ = Entity::parse_with_messages(&wrapped, &EntityLimits::default());
+        if let Ok(body) = compose(&[&input, &input], "b") {
+            assert_eq!(split(&body, "b", 2).map(|m| m.parts.len()), Ok(2));
+        }
 
         let text = String::from_utf8_lossy(&input);
         let _ = write_field(&mut Vec::new(), "X", &text, Text::Utf8);
         let _ = encode(&text, Charset::Utf8);
+        if let Ok(body) = compose_content_type("a/b", &[("name", &text)]) {
+            let read = ContentType::parse(body.as_bytes()).unwrap();
+            assert_eq!(read.parameters.get("name").unwrap().value, text.as_bytes());
+        }
     }
 }

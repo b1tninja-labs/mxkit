@@ -5,7 +5,7 @@ Written 2026-12-12. The shared layer of the mail kits: `mxkit-core`, `mxkit-mess
 Obligation cell. `[ok]` means the named test passes and would fail if the behaviour regressed; `[open]` means unbuilt,
 with an `#[ignore]` stub. `crates/mxkit-core/tests/roadmap_rows.rs` checks both.
 
-Count: **93 rows are `[ok]`, 10 are `[open]`**.
+Count: **96 rows are `[ok]`, 7 are `[open]`**.
 
 ## Order across the mail family
 
@@ -131,9 +131,9 @@ from this workspace (header writing for the trace field, SASL for submission), c
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [open] | `msg.param.write`: Parameters are written quoted, or split and percent-encoded when long or not ASCII. | RFC 2231 §4 | `crates/mxkit-message/tests/roadmap_stubs.rs::writing_parameters` |
-| [open] | `msg.multipart.write`: A multipart body is composed with a caller-supplied boundary that no part holds at the start of a line. | RFC 2046 §5.1 | `crates/mxkit-message/tests/roadmap_stubs.rs::composing_multiparts` |
-| [open] | `msg.entity.message`: Encapsulated message/rfc822 and message/global entities are walked under the same depth and part limits. | RFC 6532 §3.7 | `crates/mxkit-message/tests/roadmap_stubs.rs::encapsulated_messages` |
+| [ok] | `msg.param.write`: Parameters are written quoted, or split and percent-encoded when long or not ASCII. | RFC 2231 §3, §4, §7 | `crates/mxkit-message/tests/mime.rs::writing_parameters` |
+| [ok] | `msg.multipart.write`: A multipart body is composed with a caller-supplied boundary that no part holds at the start of a line. | RFC 2046 §5.1.1 | `crates/mxkit-message/tests/multipart.rs::composing_multiparts` |
+| [ok] | `msg.entity.message`: Encapsulated message/rfc822 and message/global entities are walked under the same depth and part limits. | RFC 2046 §5.2.1; RFC 6532 §3.7; RFC 2045 §6.4 | `crates/mxkit-message/tests/multipart.rs::encapsulated_messages` |
 
 ## SASL M1: PLAIN, EXTERNAL, OAUTHBEARER, SCRAM (`mxkit-sasl`)
 

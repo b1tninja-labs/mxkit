@@ -2,8 +2,10 @@
 
 use std::fmt::Write;
 
+use mxkit_message::header::{Limits, Text as FieldText, parse, write_field};
 use mxkit_message::mime::{
-    ContentType, Disposition, DispositionType, MAX_PARAMETERS, MimeError, TextError,
+    ContentType, Disposition, DispositionType, MAX_PARAMETERS, MimeError, TextError, WriteError,
+    compose_content_type, compose_disposition,
 };
 
 fn parameter(body: &str, name: &str) -> Vec<u8> {
@@ -202,4 +204,114 @@ fn file_names_lose_their_directories() {
     for unusable in ["..", ".", "dir%2F", "a%00b", "a%0D%0Ab", "%FF"] {
         assert_eq!(name(unusable), None, "{unusable}");
     }
+}
+
+#[test]
+fn writing_parameters() {
+    let written = |kind: &str, parameters: &[(&str, &str)]| {
+        let body = compose_disposition(kind, parameters).unwrap();
+        // It folds into lines of at most 78 characters and reads back as given.
+        let mut field = Vec::new();
+        write_field(&mut field, "Content-Disposition", &body, FieldText::Ascii).unwrap();
+        let text = String::from_utf8(field.clone()).unwrap();
+        assert!(text.split("\r\n").all(|line| line.len() <= 78), "{text}");
+        let (header, _) = parse(&field, &Limits::default()).unwrap();
+        let read = Disposition::parse(&header.fields()[0].value()).unwrap();
+        for (name, value) in parameters {
+            let got = read.parameters.get(name).expect(name).text().unwrap();
+            assert_eq!(got, *value, "{text}");
+        }
+        assert_eq!(read.parameters.iter().count(), parameters.len());
+        body
+    };
+
+    assert_eq!(
+        written(
+            "attachment",
+            &[("filename", r#"a "b" \c.txt"#), ("size", "12")]
+        ),
+        r#"attachment; filename="a \"b\" \\c.txt"; size="12""#
+    );
+    assert_eq!(
+        written("inline", &[("filename", "na\u{ef}ve.txt")]),
+        "inline; filename*=UTF-8''na%C3%AFve.txt"
+    );
+    let long = "quarterly report ".repeat(9);
+    let body = written("attachment", &[("filename", &long)]);
+    assert!(
+        body.starts_with("attachment; filename*0*=us-ascii''quarterly%20report%20"),
+        "{body}"
+    );
+    assert!(body.contains("; filename*1*="), "{body}");
+    // Characters are not split between sections, whatever their width.
+    for c in ["x", " ", "\u{e9}", "\u{20ac}", "\u{1f600}"] {
+        for n in [1, 17, 61, 62, 63, 64, 65, 200] {
+            let value = c.repeat(n);
+            let body = written("attachment", &[("filename", &value)]);
+            for piece in body.split("; ").skip(1) {
+                let escapes = piece.rsplit("''").next().unwrap();
+                let decoded = escapes.matches('%').count();
+                assert!(c.len() == 1 || decoded % c.len() == 0, "{piece}");
+            }
+        }
+    }
+    written(
+        &"x".repeat(40),
+        &[(&"n".repeat(40), &"\u{1f600}".repeat(50))],
+    );
+    written("attachment", &[("filename", "")]);
+    assert_eq!(
+        compose_content_type("multipart/mixed", &[("boundary", &"b".repeat(70))]).unwrap(),
+        format!("multipart/mixed; boundary=\"{}\"", "b".repeat(70))
+    );
+}
+
+#[test]
+fn refuses_to_write_what_is_not_a_parameter() {
+    for media_type in [
+        "text",
+        "text/",
+        "/plain",
+        "te xt/plain",
+        "text/plain;a=b",
+        "t\r\n/p",
+    ] {
+        assert_eq!(
+            compose_content_type(media_type, &[]),
+            Err(WriteError::Type),
+            "{media_type:?}"
+        );
+    }
+    assert_eq!(compose_disposition("a b", &[]), Err(WriteError::Type));
+    let one = |name: &str, value: &str| compose_content_type("a/b", &[(name, value)]);
+    for name in ["", "a b", "a*", "a'", "a=", "a\r\n", &"n".repeat(41)] {
+        assert_eq!(one(name, "v"), Err(WriteError::Parameter), "{name:?}");
+    }
+    for boundary in ["", "a\"b", "ends ", &"b".repeat(71)] {
+        assert_eq!(one("boundary", boundary), Err(WriteError::Parameter));
+    }
+    for value in ["a\r\nBcc: x@y", "\n", "\0", "a\tb", "\u{85}"] {
+        assert_eq!(
+            one("n", value),
+            Err(WriteError::ControlCharacter),
+            "{value:?}"
+        );
+    }
+    assert_eq!(
+        compose_content_type("a/b", &[("n", "1"), ("N", "2")]),
+        Err(WriteError::DuplicateParameter)
+    );
+    // What is written can be read: no more pieces than the reader takes.
+    assert_eq!(
+        one("n", &"\u{e9}".repeat(100_000)),
+        Err(WriteError::TooManyParameters)
+    );
+    let names: Vec<String> = (0..=MAX_PARAMETERS).map(|i| format!("p{i}")).collect();
+    let many: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "v")).collect();
+    assert_eq!(
+        compose_content_type("a/b", &many),
+        Err(WriteError::TooManyParameters)
+    );
+    let body = compose_content_type("a/b", &many[1..]).unwrap();
+    assert!(ContentType::parse(body.as_bytes()).is_ok());
 }

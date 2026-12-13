@@ -4,8 +4,11 @@
 //! The functions take an unfolded field body, as [`Field::value`](crate::header::Field::value) returns it.
 //! Comments are skipped. Two things real mail contains are accepted beyond the grammar: an empty parameter, as
 //! left by a trailing `;`, and UTF-8 inside a quoted string (RFC 6532). A parameter given twice is refused.
+//!
+//! [`compose_content_type`] and [`compose_disposition`] write such a body, for
+//! [`write_field`](crate::header::write_field) to fold.
 
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -231,6 +234,189 @@ impl Disposition {
         (!matches!(last, "" | "." | "..") && !last.chars().any(char::is_control))
             .then(|| last.into())
     }
+}
+
+/// Longest parameter name [`compose_content_type`] and [`compose_disposition`] write.
+const MAX_WRITTEN_NAME: usize = 40;
+/// Longest parameter piece written, so that it fits a line of 78 with a space before and `;` after.
+const MAX_PIECE: usize = 76;
+
+/// Why parameters could not be written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WriteError {
+    /// The media type or disposition type is not made of tokens.
+    Type,
+    /// A parameter name is empty, longer than 40 characters or holds an octet a name may not, or a
+    /// `boundary` is not one RFC 2046 section 5.1.1 allows.
+    Parameter,
+    /// A value holds CR, LF, NUL or another control character.
+    ControlCharacter,
+    /// A name is given twice.
+    DuplicateParameter,
+    /// The values need more than [`MAX_PARAMETERS`] pieces.
+    TooManyParameters,
+}
+
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Type => "invalid media or disposition type",
+            Self::Parameter => "invalid parameter name or boundary",
+            Self::ControlCharacter => "control character in parameter value",
+            Self::DuplicateParameter => "parameter given twice",
+            Self::TooManyParameters => "parameter values too long",
+        })
+    }
+}
+
+impl core::error::Error for WriteError {}
+
+/// Write the body of a `Content-Type` field: `type/subtype; name="value"`.
+///
+/// A short printable US-ASCII value is quoted. A long one, or one with other characters, is written as
+/// extended values in `us-ascii` or `UTF-8`, split into numbered sections where one line cannot hold it
+/// (RFC 2231 sections 3 and 4). A `boundary` is always quoted in one piece. The result is US-ASCII and folds
+/// at its spaces.
+///
+/// # Errors
+///
+/// [`WriteError`].
+pub fn compose_content_type(
+    media_type: &str,
+    parameters: &[(&str, &str)],
+) -> Result<String, WriteError> {
+    let (main, sub) = media_type.split_once('/').ok_or(WriteError::Type)?;
+    if !is_written_token(main) || !is_written_token(sub) {
+        return Err(WriteError::Type);
+    }
+    compose(media_type, parameters)
+}
+
+/// Write the body of a `Content-Disposition` field, such as `attachment; filename="a.txt"`, with parameters as
+/// [`compose_content_type`] writes them.
+///
+/// # Errors
+///
+/// [`WriteError`].
+pub fn compose_disposition(kind: &str, parameters: &[(&str, &str)]) -> Result<String, WriteError> {
+    if !is_written_token(kind) {
+        return Err(WriteError::Type);
+    }
+    compose(kind, parameters)
+}
+
+fn is_written_token(s: &str) -> bool {
+    !s.is_empty() && s.len() <= MAX_PIECE && s.bytes().all(is_token)
+}
+
+fn compose(head: &str, parameters: &[(&str, &str)]) -> Result<String, WriteError> {
+    if parameters.len() > MAX_PARAMETERS {
+        return Err(WriteError::TooManyParameters);
+    }
+    let mut out = String::from(head);
+    let mut pieces = 0;
+    for (i, &(name, value)) in parameters.iter().enumerate() {
+        if name.is_empty() || name.len() > MAX_WRITTEN_NAME || !name.bytes().all(is_attribute_char)
+        {
+            return Err(WriteError::Parameter);
+        }
+        if parameters[..i]
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case(name))
+        {
+            return Err(WriteError::DuplicateParameter);
+        }
+        if value.chars().any(char::is_control) {
+            return Err(WriteError::ControlCharacter);
+        }
+        let boundary = name.eq_ignore_ascii_case("boundary");
+        if boundary && !crate::multipart::is_boundary(value.as_bytes()) {
+            return Err(WriteError::Parameter);
+        }
+        let escapes = value.bytes().filter(|&b| matches!(b, b'"' | b'\\')).count();
+        // `name="value"`.
+        if value.is_ascii() && (boundary || name.len() + value.len() + escapes + 3 <= MAX_PIECE) {
+            pieces += 1;
+            quote(&mut out, name, value);
+        } else {
+            pieces += extend(&mut out, name, value, MAX_PARAMETERS.saturating_sub(pieces))?;
+        }
+        if pieces > MAX_PARAMETERS {
+            return Err(WriteError::TooManyParameters);
+        }
+    }
+    Ok(out)
+}
+
+fn quote(out: &mut String, name: &str, value: &str) {
+    out.push_str("; ");
+    out.push_str(name);
+    out.push_str("=\"");
+    for c in value.chars() {
+        if c == '"' || c == '\\' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+}
+
+/// Append `value` as one extended value, or as numbered sections of whole characters, returning how many.
+fn extend(out: &mut String, name: &str, value: &str, left: usize) -> Result<usize, WriteError> {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let charset = if value.is_ascii() {
+        "us-ascii''"
+    } else {
+        "UTF-8''"
+    };
+    let width = |c: char| {
+        if u8::try_from(c).is_ok_and(is_attribute_char) {
+            1
+        } else {
+            3 * c.len_utf8()
+        }
+    };
+    // `name*=` in front of a value that fits, `name*255*=` in front of a section.
+    let whole = name.len() + 2 + charset.len() + value.chars().map(width).sum::<usize>();
+    let room = MAX_PIECE - name.len() - 6;
+
+    let mut sections = 0;
+    let mut chunk = String::from(charset);
+    let mut buffer = [0; 4];
+    for c in value.chars() {
+        if whole > MAX_PIECE && chunk.len() + width(c) > room {
+            if sections >= left {
+                return Err(WriteError::TooManyParameters);
+            }
+            section(out, name, Some(sections), &chunk);
+            sections += 1;
+            chunk.clear();
+        }
+        if width(c) == 1 {
+            chunk.push(c);
+        } else {
+            for &b in c.encode_utf8(&mut buffer).as_bytes() {
+                chunk.push('%');
+                chunk.push(char::from(HEX[usize::from(b >> 4)]));
+                chunk.push(char::from(HEX[usize::from(b & 15)]));
+            }
+        }
+    }
+    let number = (whole > MAX_PIECE).then_some(sections);
+    section(out, name, number, &chunk);
+    Ok(sections + 1)
+}
+
+fn section(out: &mut String, name: &str, number: Option<usize>, chunk: &str) {
+    out.push_str("; ");
+    out.push_str(name);
+    if let Some(number) = number {
+        out.push('*');
+        out.push_str(&number.to_string());
+    }
+    out.push_str("*=");
+    out.push_str(chunk);
 }
 
 /// A single token with nothing but comments around it, as in `Content-Transfer-Encoding`.
