@@ -1,10 +1,12 @@
 //! Deterministic garbage through every reader: none may panic.
 
+use mxkit_message::address::{parse_address, parse_address_list};
 use mxkit_message::charset::Charset;
-use mxkit_message::encoded_word::{decode_unstructured, encode};
+use mxkit_message::encoded_word::{decode_comment, decode_phrase, decode_unstructured, encode};
 use mxkit_message::header::{HeaderReader, Limits, Text, parse, write_field};
 use mxkit_message::mime::{ContentType, Disposition};
 use mxkit_message::multipart::{Entity, EntityLimits, split};
+use mxkit_message::structured::ListLimits;
 use mxkit_message::transfer::{TransferEncoding, decode_base64, decode_quoted_printable};
 
 const PIECES: &[&[u8]] = &[
@@ -22,6 +24,13 @@ const PIECES: &[&[u8]] = &[
     b"%",
     b"\"",
     b"\\",
+    b"<",
+    b">",
+    b"@",
+    b",",
+    b".",
+    b"[",
+    b"]",
     b"(",
     b")",
     b"/",
@@ -81,6 +90,10 @@ fn no_input_panics() {
         let _ = decode_quoted_printable(&input);
         let _ = decode_base64(&input);
         let _ = decode_unstructured(&input);
+        let _ = decode_comment(&input);
+        let _ = decode_phrase(&input);
+        let _ = parse_address_list(&input, &ListLimits::default());
+        let _ = parse_address(&input, &ListLimits::default());
         let _ = split(&input, "b", 3);
         let _ = Entity::parse(&input, &EntityLimits::default());
         let multi = [

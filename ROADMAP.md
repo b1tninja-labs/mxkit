@@ -5,7 +5,7 @@ Written 2026-12-12. The shared layer of the mail kits: `mxkit-core`, `mxkit-mess
 Obligation cell. `[ok]` means the named test passes and would fail if the behaviour regressed; `[open]` means unbuilt,
 with an `#[ignore]` stub. `crates/mxkit-core/tests/roadmap_rows.rs` checks both.
 
-Count: **88 rows are `[ok]`, 15 are `[open]`**.
+Count: **90 rows are `[ok]`, 13 are `[open]`**.
 
 ## Order across the mail family
 
@@ -121,11 +121,11 @@ from this workspace (header writing for the trace field, SASL for submission), c
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [open] | `msg.address.list`: Mailbox and address lists parse, obsolete forms and group syntax in From and Sender included. | RFC 5322 §3.4 and RFC 6854 (text not read) | `crates/mxkit-message/tests/roadmap_stubs.rs::address_lists` |
+| [ok] | `msg.address.list`: Mailbox and address lists parse, obsolete forms and group syntax in From and Sender included. | RFC 5322 §3.4, §4.4; RFC 6854 §2 | `crates/mxkit-message/tests/address.rs::address_lists` |
 | [open] | `msg.date.parse`: Date and time values parse, obsolete years and zones included, with errata 6639. | RFC 5322 §3.3 (text not read) | `crates/mxkit-message/tests/roadmap_stubs.rs::date_time` |
 | [open] | `msg.id.parse`: Message-ID, In-Reply-To and References parse, ignoring obsolete phrases. | RFC 5322 §4.5.4 | `crates/mxkit-message/tests/roadmap_stubs.rs::message_ids` |
 | [open] | `msg.field.occurrence`: A message can be checked against the per-field occurrence limits. | RFC 5322 §3.6 (table not read) | `crates/mxkit-message/tests/roadmap_stubs.rs::field_occurrence_limits` |
-| [open] | `msg.word.phrase`: Encoded words decode inside phrases and comments of structured fields, with errata 504. | RFC 2047 §5 | `crates/mxkit-message/tests/roadmap_stubs.rs::encoded_words_in_phrases_and_comments` |
+| [ok] | `msg.word.phrase`: Encoded words decode inside phrases and comments of structured fields, not in quoted strings, with errata 504. | RFC 2047 §5 | `crates/mxkit-message/tests/encoded_word.rs::encoded_words_in_phrases_and_comments` |
 
 ## M3 message: composing
 

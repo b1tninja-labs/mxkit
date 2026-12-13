@@ -1,12 +1,6 @@
 //! One ignored stub per open row of the message area in `ROADMAP.md`. Fill them in; never delete them.
 
 #[test]
-#[ignore = "msg.address.list"]
-fn address_lists() {
-    unimplemented!()
-}
-
-#[test]
 #[ignore = "msg.date.parse"]
 fn date_time() {
     unimplemented!()
@@ -21,12 +15,6 @@ fn message_ids() {
 #[test]
 #[ignore = "msg.field.occurrence"]
 fn field_occurrence_limits() {
-    unimplemented!()
-}
-
-#[test]
-#[ignore = "msg.word.phrase"]
-fn encoded_words_in_phrases_and_comments() {
     unimplemented!()
 }
 

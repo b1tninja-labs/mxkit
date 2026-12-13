@@ -2,9 +2,11 @@
 
 use mxkit_message::charset::Charset;
 use mxkit_message::encoded_word::{
-    EncodeError, Problem, Text, decode_unstructured, encode, parse_word,
+    EncodeError, Problem, Text, decode_comment, decode_phrase, decode_unstructured, encode,
+    parse_word,
 };
 use mxkit_message::header::{Limits, Text as FieldText, parse, write_field};
+use mxkit_message::structured::StructuredError;
 
 fn clean(value: &str) -> String {
     let Text { text, problems } = decode_unstructured(value.as_bytes());
@@ -147,4 +149,50 @@ fn only_the_three_charsets_are_known() {
     assert_eq!(Charset::UsAscii.decode(b"\x80"), None);
     assert_eq!(Charset::Utf8.decode(b"\xc0\xaf"), None);
     assert_eq!(Charset::Latin1.decode(b"\xe9").as_deref(), Some("\u{e9}"));
+}
+
+#[test]
+fn encoded_words_in_phrases_and_comments() {
+    // The examples of RFC 2047 section 8.
+    let phrase = |body: &str| decode_phrase(body.as_bytes()).expect(body).text;
+    assert_eq!(phrase("=?US-ASCII?Q?Keith_Moore?="), "Keith Moore");
+    assert_eq!(
+        phrase("=?ISO-8859-1?Q?Andr=E9?= Pirard"),
+        "Andr\u{e9} Pirard"
+    );
+    let comment = |inside: &str| decode_comment(inside.as_bytes()).text;
+    for (inside, shown) in [
+        ("=?ISO-8859-1?Q?a?=", "a"),
+        ("=?ISO-8859-1?Q?a?= b", "a b"),
+        ("=?ISO-8859-1?Q?a?= =?ISO-8859-1?Q?b?=", "ab"),
+        ("=?ISO-8859-1?Q?a?=  \t  =?ISO-8859-1?Q?b?=", "ab"),
+        ("=?ISO-8859-1?Q?a_b?=", "a b"),
+        ("=?ISO-8859-1?Q?a?= =?ISO-8859-1?Q?_b?=", "a b"),
+        ("plain (=?utf-8?q?in?=) =?utf-8?q?out?=", "plain (in) out"),
+        ("a \\( b \\\\ c", "a ( b \\ c"),
+    ] {
+        assert_eq!(comment(inside), shown, "{inside:?}");
+    }
+    // Erratum 504: no backslash in a word in a comment, so this one is ordinary text.
+    let escaped = decode_comment(b"=?utf-8?q?a\\)?=");
+    assert_eq!(escaped.text, "=?utf-8?q?a)?=");
+    assert_eq!(escaped.problems, [Problem::Malformed]);
+
+    // A phrase keeps its quoted strings and periods; comments and runs of space become one space.
+    assert_eq!(phrase("John  Q.(x)Public"), "John Q. Public");
+    assert_eq!(
+        phrase("\"=?utf-8?q?no?=\"  =?utf-8?q?yes?="),
+        "=?utf-8?q?no?= yes"
+    );
+    assert_eq!(phrase("(a) =?utf-8?q?b?= (c)"), "b");
+    let control = decode_phrase(b"=?utf-8?q?a=1B?=").unwrap();
+    assert_eq!(control.text, "=?utf-8?q?a=1B?=");
+    assert_eq!(control.problems, [Problem::ControlCharacter]);
+    for bad in ["", ".a", "a <b@c>", "a, b", "a\r\nb"] {
+        assert!(decode_phrase(bad.as_bytes()).is_err(), "{bad:?}");
+    }
+    assert_eq!(
+        decode_phrase(&vec![b'a'; 64 * 1024 + 1]),
+        Err(StructuredError::TooLong { limit: 64 * 1024 })
+    );
 }

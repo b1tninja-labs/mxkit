@@ -1,8 +1,10 @@
 //! Encoded words (RFC 2047), with the language suffix of RFC 2231 section 5.
 //!
-//! [`decode_unstructured`] is for `*text` fields such as `Subject`. A word that cannot be decoded stays in the
-//! result as it was written and is listed in [`Text::problems`]; it never stops the rest (RFC 2047 section 6.3).
-//! Encoded words are not used in parameter values (section 5), and this crate does not look for them there.
+//! [`decode_unstructured`] is for `*text` fields such as `Subject`, [`decode_phrase`] for a phrase of a
+//! structured field such as a display name, and [`decode_comment`] for the inside of a comment. A word that
+//! cannot be decoded stays in the result as it was written and is listed in [`Text::problems`]; it never stops
+//! the rest (RFC 2047 section 6.3). Encoded words are not used in quoted strings or parameter values (section
+//! 5), and this crate does not look for them there.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -10,6 +12,7 @@ use core::fmt;
 
 use crate::charset::Charset;
 use crate::mime::hex;
+use crate::structured::{self, Kind, ListLimits, StructuredError, Token};
 
 /// The longest encoded word (RFC 2047 section 2).
 const MAX_WORD: usize = 75;
@@ -177,6 +180,141 @@ pub fn decode_unstructured(value: &[u8]) -> Text {
         }
     }
     out
+}
+
+/// Decoded pieces being put together, which drops the white space between two decoded words.
+#[derive(Default)]
+struct Builder {
+    out: Text,
+    after_word: bool,
+}
+
+impl Builder {
+    /// `token`, preceded by `space`: the word it decodes to, or else `plain`.
+    fn push(&mut self, space: &str, token: &[u8], plain: &str) {
+        let decoded = parse_word(token).and_then(|word| match word.and_then(word_text) {
+            Ok(text) => Some(text),
+            Err(problem) => {
+                self.out.problems.push(problem);
+                None
+            }
+        });
+        if !(self.after_word && decoded.is_some()) {
+            self.out.text.push_str(space);
+        }
+        self.after_word = decoded.is_some();
+        self.out.text.push_str(decoded.as_deref().unwrap_or(plain));
+    }
+}
+
+/// The text of a `phrase` given as its tokens, which are atoms, quoted strings and the dots of `obs-phrase`.
+/// White space and comments between them become one space.
+pub(crate) fn phrase(source: &str, tokens: &[Token<'_>]) -> Result<Text, StructuredError> {
+    if !matches!(
+        tokens.first().map(|t| &t.kind),
+        Some(Kind::Atom(_) | Kind::Quoted(_))
+    ) {
+        return Err(StructuredError::Syntax);
+    }
+    let mut built = Builder::default();
+    let mut at = 0;
+    while let Some(token) = tokens.get(at) {
+        at += 1;
+        let space = if token.spaced && token.start > tokens[0].start {
+            " "
+        } else {
+            ""
+        };
+        match &token.kind {
+            Kind::Quoted(content) => built.push(space, &[], content),
+            Kind::Atom(_) | Kind::Dot => {
+                // A word is the whole run of atoms and dots that touch.
+                let mut end = token.end;
+                while let Some(next) = tokens.get(at) {
+                    if next.spaced || !matches!(next.kind, Kind::Atom(_) | Kind::Dot) {
+                        break;
+                    }
+                    end = next.end;
+                    at += 1;
+                }
+                let run = &source[token.start..end];
+                built.push(space, run.as_bytes(), run);
+            }
+            _ => return Err(StructuredError::Syntax),
+        }
+    }
+    Ok(built.out)
+}
+
+/// Decode a `phrase` of a structured field (RFC 2047 sections 5 and 6.1): words and quoted strings, such as a
+/// display name or one of the `Keywords`. The result is text to show, not header syntax.
+///
+/// # Errors
+///
+/// [`StructuredError`] when the body is not a phrase, or is longer than 64 KiB.
+pub fn decode_phrase(body: &[u8]) -> Result<Text, StructuredError> {
+    let source = structured::text(body, ListLimits::default().max_octets)?;
+    phrase(source, &structured::tokenize(source)?)
+}
+
+/// Decode the inside of a comment, without its outer parentheses (RFC 2047 sections 5 and 6.1, with erratum
+/// 504: a word holding a backslash is not one). Quoted pairs are undone and nested parentheses kept.
+#[must_use]
+pub fn decode_comment(content: &[u8]) -> Text {
+    fn run(built: &mut Builder, space: &[u8], raw: &[u8]) {
+        if raw.is_empty() && space.is_empty() {
+            return;
+        }
+        let mut plain = Vec::with_capacity(raw.len());
+        let mut escaped = false;
+        for &b in raw {
+            if b == b'\\' && !escaped {
+                escaped = true;
+            } else {
+                plain.push(b);
+                escaped = false;
+            }
+        }
+        if core::str::from_utf8(&plain).is_err() {
+            built.out.problems.push(Problem::InvalidUtf8);
+        }
+        let token = if raw.contains(&b'\\') {
+            if parse_word(raw).is_some() {
+                built.out.problems.push(Problem::Malformed);
+            }
+            &[]
+        } else {
+            raw
+        };
+        built.push(
+            &String::from_utf8_lossy(space),
+            token,
+            &String::from_utf8_lossy(&plain),
+        );
+    }
+
+    let is_wsp = |b: u8| b == b' ' || b == b'\t';
+    let mut built = Builder::default();
+    let mut at = 0;
+    while at < content.len() {
+        let space = content[at..].iter().take_while(|&&b| is_wsp(b)).count();
+        let start = at + space;
+        let mut end = start;
+        while let Some(&b) = content.get(end) {
+            if is_wsp(b) || b == b'(' || b == b')' {
+                break;
+            }
+            end += if b == b'\\' { 2 } else { 1 };
+        }
+        let end = end.min(content.len());
+        run(&mut built, &content[at..start], &content[start..end]);
+        at = end;
+        if let Some(&paren @ (b'(' | b')')) = content.get(at) {
+            built.push("", &[], if paren == b'(' { "(" } else { ")" });
+            at += 1;
+        }
+    }
+    built.out
 }
 
 /// Why text could not be put into encoded words.
