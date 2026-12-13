@@ -215,10 +215,6 @@ from this workspace (header writing for the trace field, SASL for submission), c
 - **message-D8. Impossible dates.** A day, time or zone that does not exist is refused; a wrong day of the week
   only sets `weekday_mismatch`. Recommendation: keep.
 
-- **SASL-D6, right-to-left ANONYMOUS traces.** The "trace" profile allows them under a check that needs RFC 3454
-  table D.2; they are all refused. Recommendation: keep until Unicode tables arrive with SASL-D3.
-- **SASL-D7, SCRAM without TLS.** `Selector` picks SCRAM on a clear connection, where an eavesdropper can try
-  passwords offline. Recommendation: keep; a protocol crate that wants TLS first does not ask before it has it.
 - **SASL-D1, LOGIN and XOAUTH2.** LOGIN is an expired draft and both are marked OBSOLETE in the IANA SASL registry,
   but large providers and old servers still offer them. Recommended: client side only, in M2, never chosen by
   `sasl.select` unless the caller enables them; no server side.
@@ -231,3 +227,7 @@ from this workspace (header writing for the trace field, SASL for submission), c
   RFCs' SHOULD for servers, the ceiling is our own choice against a hostile server.
 - **SASL-D5, a PBKDF2 in cryptokit.** `Hi()` is written here over cryptokit's HMAC. Recommended: switch to
   cryptokit when its open row `kdf.pbkdf2` lands.
+- **SASL-D6, right-to-left ANONYMOUS traces.** The "trace" profile allows them under a check that needs RFC 3454
+  table D.2; they are all refused. Recommendation: keep until Unicode tables arrive with SASL-D3.
+- **SASL-D7, SCRAM without TLS.** `Selector` picks SCRAM on a clear connection, where an eavesdropper can try
+  passwords offline. Recommendation: keep; a protocol crate that wants TLS first does not ask before it has it.
