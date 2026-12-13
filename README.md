@@ -5,10 +5,11 @@ What the mail protocol kits share, in Rust: sans-I/O, no `unsafe`, no third-part
 | Crate | What |
 |---|---|
 | `mxkit-core` | bounded CRLF line framing, dot-stuffing, base64 |
-| `mxkit-message` | Internet message header sections and MIME: reading, header writing, transfer encodings, encoded words, multipart |
-| `mxkit-sasl` | SASL: PLAIN, EXTERNAL, OAUTHBEARER, SCRAM-SHA-1 and SCRAM-SHA-256 |
+| `mxkit-message` | Internet message format and MIME: header sections, addresses, dates, message identifiers, transfer encodings, encoded words, parameters and multipart, read and written |
+| `mxkit-sasl` | SASL: PLAIN, EXTERNAL, ANONYMOUS, OAUTHBEARER, SCRAM-SHA-1 and SCRAM-SHA-256, and the choice among them |
 
-Not published. `ROADMAP.md` says what is built (87 rows) and what is not (15 rows). Siblings: `smtpkit`,
+Not published. `ROADMAP.md` says what is built (99 rows) and what is not (4 rows: LOGIN, XOAUTH2, CRAM-MD5 and
+non-ASCII SCRAM credentials). Siblings: `smtpkit`,
 `pop3kit`, `imapkit`, and `mxweb` (a webmail plan).
 
 ## Develop

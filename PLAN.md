@@ -39,10 +39,14 @@ Internet message format and MIME, `no_std` with `alloc`, sans-I/O, over `mxkit-c
 | Module | Holds |
 |---|---|
 | `header` | `HeaderReader` (incremental, built on `LineBuffer`), `parse` for a complete entity, `Header`/`Field`, `write_field` |
-| `mime` | `ContentType`, `Disposition`, RFC 2231 parameters |
+| `mime` | `ContentType`, `Disposition`, RFC 2231 parameters, read and written |
 | `transfer` | `TransferEncoding`, quoted-printable both ways, base64 bodies |
-| `encoded_word` | decode for `*text` fields, one word at a time, and encode |
-| `multipart` | `split` and the `Entity` tree |
+| `encoded_word` | decode for `*text` fields, phrases, comments or one word at a time, and encode |
+| `multipart` | `split`, `compose` and the `Entity` tree, encapsulated messages on request |
+| `address` | mailbox and address lists, groups, `AddrSpec` |
+| `date`, `id` | date and time values; message identifiers |
+| `occurrence` | the per-field limits, checked only when asked |
+| `structured` | the lexer, error and list limits of the structured fields |
 | `charset` | US-ASCII, UTF-8, ISO-8859-1 |
 
 Choices that shape the API:
@@ -58,8 +62,13 @@ Choices that shape the API:
 - **Writing is separate from parsing.** The writers refuse controls, so decoded input cannot be echoed back into
   a new header line.
 
-Not yet: address lists, dates, message identifiers, encoded words in phrases and comments, writing parameters and
-composing multiparts (M2 and M3 rows).
+- **Structured fields refuse control characters.** The obsolete syntax allows them in quotes and comments; a
+  display name with an escape sequence is not worth passing on. A wrong day of the week is reported instead,
+  because real mail has them.
+- **New reading is a new method.** `Entity::parse_with_messages` walks into encapsulated messages, so `parse` and
+  the public types stay as the sibling kits use them.
+
+Not yet: writing address lists and dates, which no row asks for.
 
 ## `mxkit-sasl`: SASL mechanisms
 
@@ -72,10 +81,14 @@ initial-response field needs no special case. A session is authenticated only wh
 that requires the server's signature, whether it came as success data or as a last challenge (answered empty). Any
 error ends the mechanism for good.
 
+**Choosing.** `Selector` takes the advertised names and what the client has, prefers `-PLUS`, and never picks
+PLAIN or OAUTHBEARER without TLS.
+
 **Server.** No common trait, because each mechanism needs a different lookup: `PlainRequest::parse`,
-`external_authzid`, `OAuthRequest::parse` with `oauth_error_result`, and the `ScramServer` machine
+`external_authzid`, `anonymous_trace`, `OAuthRequest::parse` with `oauth_error_result`, and the `ScramServer` machine
 (`client_first`, `server_first(credentials)`, `client_final`). Authorization (may this user act as that identity) is
-always the caller's.
+always the caller's. `ScramCredentials::decoy` answers for a user who does not exist, from a secret the caller
+keeps.
 
 **Secrets.** Responses and passwords are `Secret`: redacted `Debug`, overwritten on drop (best effort). Errors carry
 fixed strings and SCRAM's own `e=` values, never input. Proofs and signatures are compared with
@@ -88,7 +101,8 @@ fixed strings and SCRAM's own `e=` values, never input. Proofs and signatures ar
 token, iteration counts 4096 to 1,000,000 (adjustable).
 
 **Stricter than the RFCs, on purpose.** CR and LF are refused in PLAIN and EXTERNAL identities and passwords,
-received ones included. SCRAM takes printable ASCII only, because SASLprep is not implemented.
+received ones included. SCRAM takes printable ASCII only, because SASLprep is not implemented. ANONYMOUS refuses
+right-to-left text, whose check needs a Unicode table that is not here.
 
 **Crypto.** HMAC, SHA-1 and SHA-256 are `cryptokit`'s. `Hi()` is written here over its HMAC (cryptokit's PBKDF2 row
 is open).
