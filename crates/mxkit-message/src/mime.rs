@@ -225,14 +225,21 @@ impl Disposition {
     }
 
     /// The suggested file name as text, cut to its last path component (RFC 2183 section 2.3 says not to honour
-    /// directories). `None` when there is no usable name: absent, not text, holding a control character, or `.`
-    /// or `..`. It is still a suggestion: check it against the local file system before using it.
+    /// directories), a Windows drive such as `C:` included. `None` when there is no usable name: absent, not
+    /// text, holding a control character, or made of dots and spaces alone, as `..` is. It is still a
+    /// suggestion: check it against the local file system before using it.
     #[must_use]
     pub fn file_name(&self) -> Option<String> {
         let text = self.parameters.get("filename")?.text().ok()?;
-        let last = text.rsplit(['/', '\\']).next().unwrap_or_default();
-        (!matches!(last, "" | "." | "..") && !last.chars().any(char::is_control))
-            .then(|| last.into())
+        let mut last = text.rsplit(['/', '\\']).next().unwrap_or_default();
+        while let [drive, b':', ..] = last.as_bytes() {
+            if !drive.is_ascii_alphabetic() {
+                break;
+            }
+            last = &last[2..];
+        }
+        let dots = last.trim_matches(['.', ' ']).is_empty();
+        (!dots && !last.chars().any(char::is_control)).then(|| last.into())
     }
 }
 
@@ -274,7 +281,8 @@ impl core::error::Error for WriteError {}
 
 /// Write the body of a `Content-Type` field: `type/subtype; name="value"`.
 ///
-/// A short printable US-ASCII value is quoted. A long one, or one with other characters, is written as
+/// A short printable US-ASCII value is quoted. A long one, one with other characters or one holding `=?`, which
+/// a reader might decode as an encoded word, is written as
 /// extended values in `us-ascii` or `UTF-8`, split into numbered sections where one line cannot hold it
 /// (RFC 2231 sections 3 and 4). A `boundary` is always quoted in one piece. The result is US-ASCII and folds
 /// at its spaces.
@@ -335,8 +343,9 @@ fn compose(head: &str, parameters: &[(&str, &str)]) -> Result<String, WriteError
             return Err(WriteError::Parameter);
         }
         let escapes = value.bytes().filter(|&b| matches!(b, b'"' | b'\\')).count();
-        // `name="value"`.
-        if value.is_ascii() && (boundary || name.len() + value.len() + escapes + 3 <= MAX_PIECE) {
+        // `name="value"`. Readers decode an encoded word there although RFC 2047 section 5 forbids one.
+        let short = name.len() + value.len() + escapes + 3 <= MAX_PIECE;
+        if value.is_ascii() && (boundary || (short && !value.contains("=?"))) {
             pieces += 1;
             quote(&mut out, name, value);
         } else {

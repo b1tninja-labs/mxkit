@@ -315,3 +315,31 @@ fn refuses_to_write_what_is_not_a_parameter() {
     let body = compose_content_type("a/b", &many[1..]).unwrap();
     assert!(ContentType::parse(body.as_bytes()).is_ok());
 }
+
+/// Many readers decode an encoded word inside a quoted value, against RFC 2047 section 5, and would read
+/// another value than the one given. Written as an extended value it cannot be taken for one.
+#[test]
+fn a_value_that_looks_like_an_encoded_word_is_not_quoted() {
+    let value = "=?utf-8?q?evil.exe?=";
+    let body = compose_disposition("attachment", &[("filename", value)]).unwrap();
+    assert!(!body.contains("=?"), "{body}");
+    let read = Disposition::parse(body.as_bytes()).unwrap();
+    let got = read.parameters.get("filename").unwrap().text().unwrap();
+    assert_eq!(got, value);
+}
+
+/// Windows takes `C:name` for a path on another drive, and drops trailing dots and spaces from a name.
+#[test]
+fn file_names_are_not_drives_or_disguised_directories() {
+    let name = |value: &str| {
+        Disposition::parse(format!("attachment; filename*=utf-8''{value}").as_bytes())
+            .unwrap()
+            .file_name()
+    };
+    assert_eq!(name("C%3Aevil.dll").as_deref(), Some("evil.dll"));
+    assert_eq!(name("C%3AD%3Aevil.dll").as_deref(), Some("evil.dll"));
+    assert_eq!(name("12%3A00.txt").as_deref(), Some("12:00.txt"));
+    for unusable in ["C%3A", "C%3A..", "..%20", "...", "%20", ".%20."] {
+        assert_eq!(name(unusable), None, "{unusable}");
+    }
+}
