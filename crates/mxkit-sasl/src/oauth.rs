@@ -1,10 +1,10 @@
-//! OAUTHBEARER (RFC 7628), with the token syntax of RFC 6750 section 2.1.
+//! OAUTHBEARER (RFC 7628) and the vendor mechanism XOAUTH2, with the token syntax of RFC 6750 section 2.1.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::client::OneShot;
-use crate::value::{field, saslname, unsaslname};
+use crate::value::{field, required, saslname, unsaslname};
 use crate::{ClientMechanism, Error, Secret};
 
 /// The longest OAUTHBEARER client message accepted, in octets.
@@ -135,6 +135,88 @@ impl ClientMechanism for OAuthBearerClient {
             }
             self.server_error = Some(Secret::join(&[challenge]));
             return Ok(Secret::join(&[b"\x01"]));
+        }
+        self.exchange.respond(challenge)
+    }
+
+    fn success(&mut self, data: Option<&[u8]>) -> Result<(), Error> {
+        if self.server_error.is_some() {
+            return Err(Error::Rejected);
+        }
+        self.exchange.success(data)
+    }
+}
+
+/// The client side of XOAUTH2, a vendor mechanism that came before OAUTHBEARER and that large providers still
+/// offer (Google, "XOAUTH2 mechanism"; no RFC). Prefer [`OAuthBearerClient`].
+/// [`Selector`](crate::Selector) chooses it only after [`allow_xoauth2`](crate::Selector::allow_xoauth2). The token
+/// is a bearer credential: run it only over TLS.
+///
+/// When the server rejects the token it sends an error result as a challenge. [`respond`] keeps it (see
+/// [`server_error`](Self::server_error)) and returns the empty response that lets the server fail the exchange.
+///
+/// [`respond`]: ClientMechanism::respond
+#[derive(Debug)]
+pub struct XOAuth2Client {
+    exchange: OneShot,
+    server_error: Option<Secret>,
+}
+
+impl XOAuth2Client {
+    /// Authenticate as `user`, usually an email address, with the access token `token`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Value`] for an empty `user`, NUL, CR, LF or `%x01` in it, or a token that is not an RFC 6750
+    /// `b64token`; [`Error::TooLong`] for an over-long value.
+    pub fn new(user: &str, token: &str) -> Result<Self, Error> {
+        required(user, "user name")?;
+        if user.contains('\u{1}') {
+            return Err(Error::Value("user name"));
+        }
+        if token.len() > MAX_TOKEN {
+            return Err(Error::TooLong("token"));
+        }
+        if !is_b64token(token) {
+            return Err(Error::Value("token"));
+        }
+        Ok(Self {
+            exchange: OneShot::Ready(Secret::join(&[
+                b"user=",
+                user.as_bytes(),
+                b"\x01auth=Bearer ",
+                token.as_bytes(),
+                b"\x01\x01",
+            ])),
+            server_error: None,
+        })
+    }
+
+    /// The server's error result, JSON as received, once it has sent one. It is the server's text: bounded to 8 KiB
+    /// and not validated.
+    #[must_use]
+    pub fn server_error(&self) -> Option<&[u8]> {
+        self.server_error.as_ref().map(Secret::as_bytes)
+    }
+}
+
+impl ClientMechanism for XOAuth2Client {
+    fn name(&self) -> &'static str {
+        "XOAUTH2"
+    }
+
+    fn initial_response(&mut self) -> Result<Option<Secret>, Error> {
+        self.exchange.initial().map(Some)
+    }
+
+    fn respond(&mut self, challenge: &[u8]) -> Result<Secret, Error> {
+        if matches!(self.exchange, OneShot::Sent) && !challenge.is_empty() {
+            self.exchange = OneShot::Over;
+            if challenge.len() > MAX_ERROR_RESULT {
+                return Err(Error::TooLong("error result"));
+            }
+            self.server_error = Some(Secret::join(&[challenge]));
+            return Ok(OneShot::empty());
         }
         self.exchange.respond(challenge)
     }

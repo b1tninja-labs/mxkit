@@ -6,11 +6,17 @@ What the mail protocol kits share, in Rust: sans-I/O, no `unsafe`, no third-part
 |---|---|
 | `mxkit-core` | bounded CRLF line framing, dot-stuffing, base64 |
 | `mxkit-message` | Internet message format and MIME: header sections, addresses, dates, message identifiers, transfer encodings, encoded words, parameters and multipart, read and written |
-| `mxkit-sasl` | SASL: PLAIN, EXTERNAL, ANONYMOUS, OAUTHBEARER, SCRAM-SHA-1 and SCRAM-SHA-256, and the choice among them |
+| `mxkit-sasl` | SASL: PLAIN, EXTERNAL, ANONYMOUS, OAUTHBEARER, SCRAM-SHA-1 and SCRAM-SHA-256, the older LOGIN, XOAUTH2 and CRAM-MD5 as clients, the choice among them, and SASLprep |
 
-Not published. `ROADMAP.md` says what is built (99 rows) and what is not (4 rows: LOGIN, XOAUTH2, CRAM-MD5 and
-non-ASCII SCRAM credentials). Siblings: `smtpkit`,
-`pop3kit`, `imapkit`, and `mxweb` (a webmail plan).
+Not published. `ROADMAP.md` says what is built (103 rows, none open) and the choices still with the owner. Siblings:
+`smtpkit`, `pop3kit`, `imapkit`, and `mxweb` (a webmail plan).
+
+`Selector` never picks LOGIN, XOAUTH2 or CRAM-MD5 unless the caller allows it. CRAM-MD5 also needs the cargo feature
+`cram-md5`, which turns on MD5 in `cryptokit`. SCRAM prepares non-ASCII user names and passwords with SASLprep
+(Unicode 3.2), so a password with a newer character, such as most emoji, is refused.
+
+The SASLprep tables are generated, from the repository root, with
+`python tools/gen_saslprep.py <path to rfc3454.txt>`.
 
 ## Develop
 

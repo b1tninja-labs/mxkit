@@ -12,8 +12,8 @@ use cryptokit::sha2::Sha256;
 use mxkit_core::base64;
 
 use crate::client::OneShot;
-use crate::value::{printable_ascii, required, saslname, unsaslname};
-use crate::{ClientMechanism, Error, ScramFailure, Secret};
+use crate::value::{required, saslname, unsaslname};
+use crate::{ClientMechanism, Error, ScramFailure, Secret, saslprep_query, saslprep_stored};
 
 /// The smallest iteration count a client accepts by default, and the smallest
 /// [`ScramCredentials::derive`] uses: what RFC 5802 section 5.1 and RFC 7677 section 3 say a server should announce.
@@ -148,6 +148,27 @@ pub enum ChannelBinding<'a> {
     },
 }
 
+/// A prepared user name or password: not empty, and any refusal names which of the two it was.
+fn prepared(
+    value: &str,
+    prepare: fn(&str) -> Result<Secret, Error>,
+    what: &'static str,
+) -> Result<Secret, Error> {
+    match prepare(value) {
+        Ok(out) if !out.as_bytes().is_empty() => Ok(out),
+        Err(Error::TooLong(_)) => Err(Error::TooLong(what)),
+        _ => Err(Error::Value(what)),
+    }
+}
+
+/// A user name as a query string (RFC 5802 section 5.1).
+fn prepared_name(value: &str) -> Result<String, Error> {
+    let name = prepared(value, saslprep_query, "user name")?;
+    core::str::from_utf8(name.as_bytes())
+        .map(ToString::to_string)
+        .map_err(|_| Error::Value("user name"))
+}
+
 fn check_binding(kind: &str, data: &[u8]) -> Result<(), Error> {
     let name_ok = !kind.is_empty()
         && kind.len() <= MAX_BINDING_NAME
@@ -219,8 +240,9 @@ fn xor(a: &[u8], b: &[u8]) -> Secret {
 /// The exchange is complete only when [`success`](ClientMechanism::success) returns `Ok`, which needs the
 /// server's signature, either there as additional data or in an earlier challenge.
 ///
-/// User name and password must be printable ASCII: `SASLprep` is not implemented, and RFC 5802 section 2.2 then
-/// requires other characters to be disallowed.
+/// User name and password are prepared with `SASLprep` (RFC 4013): the name as a query and sent in that form, the
+/// password as a stored string (RFC 5802 sections 2.2 and 5.1). So a password holding a code point that Unicode 3.2
+/// does not assign, most emoji among them, is refused. The authorization identity is sent as given.
 pub struct ScramClient {
     mechanism: ScramMechanism,
     min_iterations: u32,
@@ -260,7 +282,7 @@ impl ScramClient {
     ///
     /// # Errors
     ///
-    /// [`Error::Value`] for an empty or non-printable-ASCII `username` or `password`, or a bad `nonce`;
+    /// [`Error::Value`] for a `username` or `password` that `SASLprep` refuses or leaves empty, or a bad `nonce`;
     /// [`Error::TooLong`] past [`MAX_FIELD`](crate::MAX_FIELD).
     pub fn new(
         hash: ScramHash,
@@ -268,15 +290,15 @@ impl ScramClient {
         password: &str,
         nonce: &str,
     ) -> Result<Self, Error> {
-        printable_ascii(username, "user name")?;
-        printable_ascii(password, "password")?;
+        let username = prepared_name(username)?;
+        let password = prepared(password, saslprep_stored, "password")?;
         check_caller_nonce(nonce)?;
         Ok(Self {
             mechanism: ScramMechanism { hash, plus: false },
             min_iterations: MIN_ITERATIONS,
             max_iterations: DEFAULT_MAX_ITERATIONS,
-            username: username.to_string(),
-            password: Secret::join(&[password.as_bytes()]),
+            username,
+            password,
             nonce: nonce.to_string(),
             authzid: String::new(),
             cbind_flag: String::from("n"),
@@ -496,19 +518,20 @@ impl fmt::Debug for ScramCredentials {
 }
 
 impl ScramCredentials {
-    /// Derive what to store from a password. `salt` is random and per user.
+    /// Derive what to store from a password, which is prepared as a stored string with `SASLprep`
+    /// ([`saslprep_stored`](crate::saslprep_stored)). `salt` is random and per user.
     ///
     /// # Errors
     ///
-    /// [`Error::Value`] for a password that is empty or not printable ASCII, or a salt of fewer than 2 or more
-    /// than 1024 octets; [`Error::Iterations`] outside [`MIN_ITERATIONS`] to [`DEFAULT_MAX_ITERATIONS`].
+    /// [`Error::Value`] for a password that `SASLprep` refuses or leaves empty, or a salt of fewer than 2 or more
+    /// than 1024 octets; [`Error::TooLong`] for a password past [`MAX_FIELD`](crate::MAX_FIELD); [`Error::Iterations`] outside [`MIN_ITERATIONS`] to [`DEFAULT_MAX_ITERATIONS`].
     pub fn derive(
         hash: ScramHash,
         password: &str,
         salt: &[u8],
         iterations: u32,
     ) -> Result<Self, Error> {
-        printable_ascii(password, "password")?;
+        let password = prepared(password, saslprep_stored, "password")?;
         if !(MIN_SALT..=MAX_SALT).contains(&salt.len()) {
             return Err(Error::Value("salt"));
         }
@@ -645,7 +668,8 @@ impl ScramCredentials {
     }
 }
 
-/// Who a SCRAM client says it is, before it has proved it.
+/// Who a SCRAM client says it is, before it has proved it. The user name is prepared with `SASLprep` as a query
+/// ([`saslprep_query`](crate::saslprep_query)); look users up by names prepared the same way.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScramIdentity {
     /// The user whose credentials to look up.
@@ -747,8 +771,9 @@ impl ScramServer {
         let username = attr(&mut parts, "n")?;
         let nonce = attr(&mut parts, "r")?;
         extensions(parts)?;
+        // Looked up prepared, but hashed as received (RFC 5802 section 5.1): `bare` keeps the octets.
         let username = unsaslname(username)
-            .filter(|u| printable_ascii(u, "user name").is_ok())
+            .and_then(|u| prepared_name(&u).ok())
             .ok_or(Error::Scram(ScramFailure::InvalidUsernameEncoding))?;
         if nonce.is_empty() || nonce.len() > MAX_NONCE || !is_nonce(nonce) {
             return Err(Error::Syntax("nonce"));

@@ -28,17 +28,6 @@ pub(crate) fn required(value: &str, what: &'static str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Printable US-ASCII and not empty: what `SASLprep` (RFC 4013) leaves unchanged. An implementation without
-/// `SASLprep` has to disallow other code points (RFC 5802 section 2.2).
-pub(crate) fn printable_ascii(value: &str, what: &'static str) -> Result<(), Error> {
-    required(value, what)?;
-    if value.bytes().all(|b| (0x20..0x7f).contains(&b)) {
-        Ok(())
-    } else {
-        Err(Error::Value(what))
-    }
-}
-
 /// Quote `,` and `=` (RFC 5801 section 4, RFC 5802 section 5.1).
 pub(crate) fn saslname(value: &str) -> String {
     let mut out = String::with_capacity(value.len());

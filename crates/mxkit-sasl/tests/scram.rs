@@ -2,8 +2,9 @@
 
 use mxkit_core::base64;
 use mxkit_sasl::{
-    ChannelBinding, ClientMechanism, DEFAULT_MAX_ITERATIONS, Error, MAX_SCRAM_MESSAGE, ScramClient,
-    ScramCredentials, ScramFailure, ScramHash, ScramMechanism, ScramServer,
+    ChannelBinding, ClientMechanism, DEFAULT_MAX_ITERATIONS, Error, MAX_SCRAM_MESSAGE,
+    MIN_ITERATIONS, ScramClient, ScramCredentials, ScramFailure, ScramHash, ScramMechanism,
+    ScramServer,
 };
 
 struct Vector {
@@ -155,7 +156,7 @@ fn stored_credentials_round_trip_without_the_password() {
         Error::Iterations
     );
     assert!(ScramCredentials::derive(ScramHash::Sha256, "p", &salt[..1], 4096).is_err());
-    assert!(ScramCredentials::derive(ScramHash::Sha256, "p\u{e9}", &salt, 4096).is_err());
+    assert!(ScramCredentials::derive(ScramHash::Sha256, "p\u{7}", &salt, 4096).is_err());
     let mut s = server(&SHA256);
     s.client_first(SHA256.client_first.as_bytes()).unwrap();
     assert!(matches!(
@@ -285,13 +286,9 @@ fn the_nonce_must_extend_and_then_repeat() {
 fn caller_values_are_checked() {
     let nonce = "0123456789abcdef";
     for bad in [
-        "",
-        "a\0",
-        "a\r\n",
-        "a\tb",
-        "a\u{7f}",
-        "p\u{e9}ncil",
-        "\u{2168}",
+        "", "a\0", "a\r\n", "a\tb", "a\u{7f}",
+        // Nothing left after mapping, a right-to-left string ending in a digit, a private use code point.
+        "\u{ad}", "\u{627}1", "\u{e000}",
     ] {
         assert!(
             matches!(
@@ -589,5 +586,89 @@ fn scram_decoy_credentials() {
     assert!(
         !shown.contains("alice") && !shown.contains("salt"),
         "{shown}"
+    );
+}
+
+/// Run the exchange with a server that holds `credentials`, and give the name it read.
+fn named(mut c: ScramClient, credentials: &ScramCredentials) -> Result<String, Error> {
+    let mechanism = ScramMechanism::from_name("SCRAM-SHA-256").unwrap();
+    let mut s = ScramServer::new(mechanism, SHA256.server_nonce).unwrap();
+    let first = c.initial_response()?.unwrap();
+    let identity = s.client_first(first.as_bytes())?;
+    let challenge = s.server_first(credentials)?;
+    let last = c.respond(&challenge)?;
+    let outcome = s.client_final(last.as_bytes())?;
+    c.success(Some(&outcome))?;
+    Ok(identity.username)
+}
+
+#[test]
+fn scram_non_ascii() {
+    let nonce = SHA256.client_nonce;
+    let client = |name: &str, password: &str| {
+        ScramClient::new(ScramHash::Sha256, name, password, nonce).unwrap()
+    };
+    let derive = |password: &str| {
+        ScramCredentials::derive(ScramHash::Sha256, password, b"saltsalt", MIN_ITERATIONS).unwrap()
+    };
+    // RFC 4013 section 3: U+2168 prepares to IX, a soft hyphen to nothing, U+00AA to a.
+    let nine = derive("\u{2168}");
+    assert_eq!(nine.stored_key(), derive("IX").stored_key());
+    assert_eq!(nine.stored_key(), derive("I\u{ad}X").stored_key());
+    assert_ne!(nine.stored_key(), derive("ix").stored_key());
+    assert_eq!(named(client("\u{aa}", "I\u{ad}X"), &nine).unwrap(), "a");
+
+    // Composed and decomposed spellings are one password, and UTF-8 is what is hashed and sent.
+    let composed = derive("p\u{e4}ss\u{a0}word");
+    assert_eq!(
+        composed.stored_key(),
+        derive("pa\u{308}ss word").stored_key()
+    );
+    let mut c = client("Jose\u{301}", "pa\u{308}ss word");
+    let first = c.initial_response().unwrap().unwrap();
+    assert_eq!(
+        first.as_bytes(),
+        format!("n,,n=Jos\u{e9},r={nonce}").as_bytes()
+    );
+    assert_eq!(
+        named(client("Jose\u{301}", "pa\u{308}ss word"), &composed).unwrap(),
+        "Jos\u{e9}"
+    );
+    assert!(matches!(
+        named(client("u", "pass word"), &composed),
+        Err(Error::Scram(ScramFailure::InvalidProof))
+    ));
+
+    // The server prepares a name for lookup and hashes it as it was received (RFC 5802 section 5.1).
+    let mechanism = ScramMechanism::from_name("SCRAM-SHA-256").unwrap();
+    let mut s = ScramServer::new(mechanism, SHA256.server_nonce).unwrap();
+    let identity = s
+        .client_first(format!("n,,n=I\u{ad}X,r={nonce}").as_bytes())
+        .unwrap();
+    assert_eq!(identity.username, "IX");
+    for bad in ["\u{ad}", "\u{7}", "\u{627}1", "a\u{202e}"] {
+        let mut s = ScramServer::new(mechanism, SHA256.server_nonce).unwrap();
+        assert_eq!(
+            s.client_first(format!("n,,n={bad},r={nonce}").as_bytes()),
+            Err(Error::Scram(ScramFailure::InvalidUsernameEncoding)),
+            "{bad:?}"
+        );
+    }
+
+    // A name is a query, where a code point Unicode 3.2 does not assign passes; a password is a stored string.
+    assert!(ScramClient::new(ScramHash::Sha256, "a\u{1f600}", "p", nonce).is_ok());
+    assert_eq!(
+        ScramClient::new(ScramHash::Sha256, "u", "a\u{1f600}", nonce).err(),
+        Some(Error::Value("password"))
+    );
+    assert!(
+        ScramCredentials::derive(ScramHash::Sha256, "a\u{1f600}", b"saltsalt", MIN_ITERATIONS)
+            .is_err()
+    );
+
+    // U+FDFA prepares to eighteen characters: the bound holds for what comes out, too.
+    assert_eq!(
+        ScramClient::new(ScramHash::Sha256, "u", &"\u{fdfa}".repeat(300), nonce).err(),
+        Some(Error::TooLong("password"))
     );
 }

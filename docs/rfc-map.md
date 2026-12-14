@@ -57,9 +57,9 @@ Out of scope, deliberately:
 | 2104 | HMAC | Informational | updated by 6151 | 1 verified (not examined; cryptokit implements it) | via cryptokit | M1 |
 | 8018 | PKCS #5 v2.1 | Informational | obsoletes 2898; updated by 9579, 9879 | 4 verified (not examined) | `Hi()` is PBKDF2 with one block; implemented from RFC 5802 §2.2 (text of 8018 not read) | M1 |
 | 4505 | ANONYMOUS SASL Mechanism | Proposed Standard | obsoletes 2245 | none | trace string (§2, §3) | M2 |
-| 3454 | stringprep | Proposed Standard, obsolete | obsoleted by 7564 | 1 verified (806, about the table format) | the tables the "trace" profile names (C.2 to C.9, D.1) and the bidirectional rule (§6); table D.2 not used | M2 |
-| 2195 | IMAP/POP AUTHorize Extension (CRAM-MD5) | Proposed Standard | obsoletes 2095 | none | §2 read; not built (SASL-D2). IANA usage: LIMITED | M2 |
-| 4013 | SASLprep | Proposed Standard, obsolete | obsoleted by 7613 | 1 verified (not examined) | what SCRAM's `Normalize` names (text not read) | M3 |
+| 3454 | stringprep | Proposed Standard, obsolete | obsoleted by 7564 | 1 verified (806, about the table format) | the tables the "trace" profile names (C.2 to C.9, D.1) and the bidirectional rule (§6); for SASLprep, tables A.1, B.1, C and D generated from the text, stored strings and queries (§7). Erratum 4577 (held) not applied | M2, M3 |
+| 2195 | IMAP/POP AUTHorize Extension (CRAM-MD5) | Proposed Standard | obsoletes 2095 | none | the CRAM-MD5 client (§2): server first, `msg-id` challenge, lower-case hexadecimal HMAC-MD5. IANA usage: LIMITED | M2 |
+| 4013 | SASLprep | Proposed Standard, obsolete | obsoleted by 7613 | 1 verified (1812: the list is of prohibited output, applied) | the profile (§2) and its examples (§3); what SCRAM's `Normalize` names | M3 |
 | 8265 | PRECIS usernames and passwords | Proposed Standard | obsoletes 7613 (which obsoleted 4013) | 0 verified, 1 on file | OpaqueString (§4.2), for SASL-D3 | M3 |
 
 SASL rows (checked 2026-12-12 with `rfc_info` and `rfc_errata`).
@@ -72,12 +72,16 @@ Deliberately out of scope:
 - SASL security layers (RFC 4422 §3.7): none of the mechanisms here negotiates one; TLS does that work.
 - OAUTH10A (RFC 7628 §3.3): signed requests, no mail provider demand known to us (not verified).
 
-Sources that are not RFCs (not in primarysource; read on the web 2026-12-12):
+Sources that are not RFCs (not in primarysource; read on the web 2026-12-12 and again 2026-12-13):
 
 - LOGIN: draft-murchison-sasl-login-00, expired 2003 individual draft,
-  <https://www.ietf.org/archive/id/draft-murchison-sasl-login-00.txt>. The server speaks first.
+  <https://www.ietf.org/archive/id/draft-murchison-sasl-login-00.txt>. The server speaks first, the client ignores
+  what the challenges say, and the user name is under 64 characters.
 - XOAUTH2: <https://developers.google.com/workspace/gmail/imap/xoauth2-protocol>. No search of the primarysource
-  RFC, Open Specifications or draft collections found it.
+  RFC, Open Specifications or draft collections found it. The initial response, the JSON error challenge and the
+  empty answer to it; the test uses the page's example.
+- Unicode 3.2.0 database: the normalization data of SASLprep is in no RFC. It is read from
+  `unicodedata.ucd_3_2_0` of Python by `tools/gen_saslprep.py`.
 - IANA SASL Mechanisms registry, <https://www.iana.org/assignments/sasl-mechanisms/sasl-mechanisms.xhtml> (the
   registry is not imported into primarysource): PLAIN, EXTERNAL, ANONYMOUS, OAUTHBEARER, SCRAM COMMON; CRAM-MD5
   LIMITED; LOGIN, DIGEST-MD5, XOAUTH, XOAUTH2 OBSOLETE.

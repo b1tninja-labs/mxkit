@@ -5,7 +5,7 @@ Written 2026-12-12. The shared layer of the mail kits: `mxkit-core`, `mxkit-mess
 Obligation cell. `[ok]` means the named test passes and would fail if the behaviour regressed; `[open]` means unbuilt,
 with an `#[ignore]` stub. `crates/mxkit-core/tests/roadmap_rows.rs` checks both.
 
-Count: **99 rows are `[ok]`, 4 are `[open]`**.
+Count: **103 rows are `[ok]`, none is `[open]`**.
 
 ## Order across the mail family
 
@@ -173,17 +173,17 @@ from this workspace (header writing for the trace field, SASL for submission), c
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
 | [ok] | `sasl.select`: pick a mechanism from the advertised list, preferring -PLUS and never a cleartext one without TLS | RFC 5802 §6, §9; RFC 4422 §3.1 | `crates/mxkit-sasl/tests/select.rs::mechanism_selection` |
-| [open] | `sasl.login.client`: the obsolete LOGIN mechanism, off unless the caller asks for it | draft-murchison-sasl-login-00 (expired, read on the IETF archive) | `crates/mxkit-sasl/tests/roadmap_stubs.rs::login_client` |
-| [open] | `sasl.xoauth2.client`: the vendor XOAUTH2 mechanism and its empty answer to an error | Google "XOAUTH2 mechanism" page (not an RFC, not in primarysource) | `crates/mxkit-sasl/tests/roadmap_stubs.rs::xoauth2_client` |
+| [ok] | `sasl.login.client`: the obsolete LOGIN mechanism, off unless the caller asks for it | draft-murchison-sasl-login-00 (expired, read on the IETF archive) | `crates/mxkit-sasl/tests/login.rs::login_client` |
+| [ok] | `sasl.xoauth2.client`: the vendor XOAUTH2 mechanism and its empty answer to an error, off unless the caller asks for it | Google "XOAUTH2 mechanism" page (not an RFC, not in primarysource) | `crates/mxkit-sasl/tests/oauth.rs::xoauth2_client` |
 | [ok] | `sasl.anonymous`: ANONYMOUS with its trace string, both sides; right-to-left text is refused | RFC 4505 §2, §3; RFC 3454 tables C and D.1 | `crates/mxkit-sasl/tests/anonymous.rs::anonymous` |
-| [open] | `sasl.cram-md5.client`: CRAM-MD5 for old servers (needs cryptokit's md5 feature) | RFC 2195 §2 | `crates/mxkit-sasl/tests/roadmap_stubs.rs::cram_md5_client` |
+| [ok] | `sasl.cram-md5.client`: CRAM-MD5 for old servers, behind the `cram-md5` feature, off unless the caller asks and never chosen over a better mechanism | RFC 2195 §2 | `crates/mxkit-sasl/tests/cram_md5.rs::cram_md5_client` |
 | [ok] | `sasl.scram.decoy`: a server answers an unknown user with stable made-up credentials | RFC 5802 §7 (unknown-user), §9 | `crates/mxkit-sasl/tests/scram.rs::scram_decoy_credentials` |
 
 ## SASL M3: internationalised strings
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [open] | `sasl.scram.saslprep`: non-ASCII user names and passwords, prepared before hashing | RFC 4013 (text not read), RFC 5802 §2.2, RFC 8265 §4.2 | `crates/mxkit-sasl/tests/roadmap_stubs.rs::scram_non_ascii` |
+| [ok] | `sasl.scram.saslprep`: non-ASCII user names and passwords, prepared with SASLprep before hashing | RFC 4013 (errata 1812), RFC 3454, RFC 5802 §2.2, §5.1 | `crates/mxkit-sasl/tests/scram.rs::scram_non_ascii` |
 
 ## Open owner decisions
 
@@ -215,19 +215,27 @@ from this workspace (header writing for the trace field, SASL for submission), c
 - **message-D8. Impossible dates.** A day, time or zone that does not exist is refused; a wrong day of the week
   only sets `weekday_mismatch`. Recommendation: keep.
 
-- **SASL-D1, LOGIN and XOAUTH2.** LOGIN is an expired draft and both are marked OBSOLETE in the IANA SASL registry,
-  but large providers and old servers still offer them. Recommended: client side only, in M2, never chosen by
-  `sasl.select` unless the caller enables them; no server side.
-- **SASL-D2, CRAM-MD5.** It needs MD5, which cryptokit keeps opt-in. Recommended: do not build it until someone has a
-  server that offers nothing better; if built, client only, behind a `cram-md5` cargo feature.
-- **SASL-D3, SASLprep or PRECIS.** SCRAM's RFC names SASLprep (obsoleted); its successor PRECIS OpaqueString maps
-  differently (NFC, not NFKC) and can derive another key from the same password. Either needs Unicode tables.
-  Recommended: SASLprep, as SCRAM says, only when non-ASCII credentials are actually needed; keep refusing until then.
+- **SASL-D1, LOGIN and XOAUTH2 (built 2026-12-13 as recommended).** LOGIN is an expired draft and both are marked
+  OBSOLETE in the IANA SASL registry, but large providers and old servers still offer them. Client side only, never
+  chosen by `Selector` unless the caller allows them; no server side. LOGIN keeps the draft's limit of fewer than 64
+  characters on a user name, which a long mail address can exceed: relax it if a server needs that.
+- **SASL-D2, CRAM-MD5 (built 2026-12-13).** The recommendation was to wait for a server that offers nothing better;
+  it was asked for, and is built as recommended otherwise: client only, behind the `cram-md5` cargo feature.
+  `Selector` picks it only when allowed, after PLAIN when there is TLS.
+- **SASL-D3, SASLprep or PRECIS (settled 2026-12-13: SASLprep).** SCRAM's RFC names SASLprep (obsoleted); its
+  successor PRECIS OpaqueString maps differently (NFC, not NFKC) and can derive another key from the same password.
+  SASLprep is built, with the tables generated by `tools/gen_saslprep.py`. A password with a code point Unicode 3.2
+  does not assign, most emoji among them, is refused, as a stored string must be.
 - **SASL-D4, iteration bounds.** Defaults are 4096 to 1,000,000 for a client. Recommended: keep; the floor is the
   RFCs' SHOULD for servers, the ceiling is our own choice against a hostile server.
 - **SASL-D5, a PBKDF2 in cryptokit.** `Hi()` is written here over cryptokit's HMAC. Recommended: switch to
   cryptokit when its open row `kdf.pbkdf2` lands.
 - **SASL-D6, right-to-left ANONYMOUS traces.** The "trace" profile allows them under a check that needs RFC 3454
-  table D.2; they are all refused. Recommendation: keep until Unicode tables arrive with SASL-D3.
+  table D.2; they are all refused. The table arrived with SASL-D3, so the check can now be made when someone needs
+  such a trace.
 - **SASL-D7, SCRAM without TLS.** `Selector` picks SCRAM on a clear connection, where an eavesdropper can try
   passwords offline. Recommendation: keep; a protocol crate that wants TLS first does not ask before it has it.
+- **SASL-D8, U+200B in SASLprep.** It is both in table C.1.2 (becomes a space) and in B.1 (removed), and RFC 4013
+  does not say which wins. It becomes a space, the mapping the section names first. Recommendation: keep.
+- **SASL-D9, erratum 4577 of RFC 3454** (U+1806 should not be mapped to nothing) is held for document update, not
+  verified, so the table is kept as published. Recommendation: keep.

@@ -1,8 +1,9 @@
-//! OAUTHBEARER, both sides, against the exchanges of RFC 7628 section 4.
+//! OAUTHBEARER, both sides, against the exchanges of RFC 7628 section 4, and the XOAUTH2 client.
 
 use mxkit_core::base64;
 use mxkit_sasl::{
-    ClientMechanism, Error, MAX_OAUTH_MESSAGE, OAuthBearerClient, OAuthRequest, oauth_error_result,
+    ClientMechanism, Error, MAX_OAUTH_MESSAGE, OAuthBearerClient, OAuthRequest, XOAuth2Client,
+    oauth_error_result,
 };
 
 const TOKEN: &str = "vF9dft4qmTc2Nvb3RlckBhbHRhdmlzdGEuY29tCg==";
@@ -167,4 +168,70 @@ fn oauthbearer_server_error_result_is_json_without_escapes() {
         assert!(oauth_error_result("x", Some(bad), None).is_err());
     }
     assert!(oauth_error_result("", None, None).is_err());
+}
+
+#[test]
+fn xoauth2_client() {
+    // The example of Google's "XOAUTH2 mechanism" page.
+    let token = "ya29.vF9dft4qmTc2Nvb3RlckBhdHRhdmlzdGEuY29tCg";
+    let client = || XOAuth2Client::new("someuser@example.com", token).unwrap();
+    let mut c = client();
+    assert_eq!(c.name(), "XOAUTH2");
+    let first = c.initial_response().unwrap().unwrap();
+    assert_eq!(
+        base64::encode(first.as_bytes()),
+        "dXNlcj1zb21ldXNlckBleGFtcGxlLmNvbQFhdXRoPUJlYXJlciB5YTI5LnZGOWRmdDRxbVRjMk52\
+         YjNSbGNrQmhkSFJoZG1semRHRXVZMjl0Q2cBAQ=="
+    );
+    c.success(None).unwrap();
+
+    // Without an initial response, the empty challenge is answered with the same message.
+    let mut c = client();
+    assert_eq!(c.respond(b"").unwrap().as_bytes(), first.as_bytes());
+
+    // The error result is kept and answered empty, and a success after it is refused.
+    let error = base64::decode(
+        b"eyJzdGF0dXMiOiI0MDEiLCJzY2hlbWVzIjoiYmVhcmVyIG1hYyIsInNjb3BlIjoiaHR0cHM6Ly9t\
+          YWlsLmdvb2dsZS5jb20vIn0K",
+    )
+    .unwrap();
+    let mut c = client();
+    c.initial_response().unwrap();
+    assert!(c.server_error().is_none());
+    assert_eq!(c.respond(&error).unwrap().as_bytes(), b"");
+    assert_eq!(c.server_error(), Some(&error[..]));
+    assert_eq!(c.success(None), Err(Error::Rejected));
+    assert!(c.respond(&error).is_err());
+
+    let mut c = client();
+    c.initial_response().unwrap();
+    assert_eq!(
+        c.respond(&vec![b'x'; 8 * 1024 + 1]).err(),
+        Some(Error::TooLong("error result"))
+    );
+    assert!(c.server_error().is_none());
+    assert_eq!(c.success(None), Err(Error::Unexpected));
+    // A challenge before anything was sent is no error result.
+    let mut c = client();
+    assert_eq!(c.respond(&error).err(), Some(Error::Unexpected));
+
+    for bad in ["", "a\0", "a\r", "a\n", "a\u{1}auth=Bearer x"] {
+        assert_eq!(
+            XOAuth2Client::new(bad, token).err(),
+            Some(Error::Value("user name"))
+        );
+    }
+    for bad in ["", "a b", "a\u{1}", "a\r\n", "=", "a=b"] {
+        assert_eq!(
+            XOAuth2Client::new("u", bad).err(),
+            Some(Error::Value("token"))
+        );
+    }
+    assert!(XOAuth2Client::new(&"u".repeat(1025), token).is_err());
+    assert!(XOAuth2Client::new("u", &"a".repeat(16 * 1024 + 1)).is_err());
+
+    let mut c = client();
+    assert!(!format!("{c:?}").contains("ya29"));
+    let first = c.initial_response().unwrap().unwrap();
+    assert!(!format!("{c:?} {first:?}").contains("ya29"));
 }

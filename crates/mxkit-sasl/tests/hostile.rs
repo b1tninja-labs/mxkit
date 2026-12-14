@@ -1,8 +1,9 @@
 //! No input makes any reader panic.
 
 use mxkit_sasl::{
-    ClientMechanism, OAuthBearerClient, OAuthRequest, PlainRequest, ScramClient, ScramCredentials,
-    ScramHash, ScramMechanism, ScramServer, Selector, anonymous_trace, external_authzid,
+    ClientMechanism, CramMd5Client, LoginClient, OAuthBearerClient, OAuthRequest, PlainRequest,
+    ScramClient, ScramCredentials, ScramHash, ScramMechanism, ScramServer, Selector, XOAuth2Client,
+    anonymous_trace, external_authzid, saslprep_query, saslprep_stored,
 };
 
 struct XorShift(u64);
@@ -85,6 +86,40 @@ fn garbage_never_panics() {
         let _ = oauth.respond(&input);
         let _ = oauth.respond(&input);
         let _ = oauth.success(Some(&input));
+
+        let text = String::from_utf8_lossy(&input);
+        let mut xoauth = XOAuth2Client::new("u", "abc").unwrap();
+        let _ = xoauth.initial_response();
+        let _ = xoauth.respond(&input);
+        let _ = xoauth.success(Some(&input));
+        let _ = XOAuth2Client::new(&text, &text);
+        if let Ok(mut login) = LoginClient::new(&text, &text) {
+            let _ = login.respond(&input);
+            let _ = login.success(Some(&input));
+        }
+        let mut cram = CramMd5Client::new("u", "p").unwrap();
+        let _ = cram.respond(&input);
+        let _ = cram.success(Some(&input));
+        if let Ok(mut cram) = CramMd5Client::new(&text, &text) {
+            let mut framed = b"<".to_vec();
+            framed.extend_from_slice(&input);
+            framed.extend_from_slice(b"@h>");
+            let _ = cram.respond(&framed);
+        }
+
+        // Any code points at all, the tables' own among them; what is stored prepares to itself.
+        let points: String = (0..rng.below(12))
+            .filter_map(|_| {
+                let plane = [0x80, 0x700, 0x3400, 0x1_1000, 0x11_0000][rng.below(5)];
+                char::from_u32(u32::try_from(rng.below(plane)).unwrap())
+            })
+            .collect();
+        let _ = saslprep_query(&points);
+        let _ = saslprep_query(&text);
+        if let Ok(once) = saslprep_stored(&points) {
+            let once = std::str::from_utf8(once.as_bytes()).unwrap();
+            assert_eq!(saslprep_stored(once).unwrap().as_bytes(), once.as_bytes());
+        }
 
         let mut client = ScramClient::new(ScramHash::Sha1, "user", "pencil", nonce).unwrap();
         client.initial_response().unwrap();

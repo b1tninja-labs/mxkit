@@ -17,6 +17,10 @@ const PLAIN: u16 = 1 << 6;
 const ANONYMOUS: u16 = 1 << 7;
 /// A `-PLUS` variant of any SCRAM hash, one this crate does not have included.
 const ANY_PLUS: u16 = 1 << 8;
+const LOGIN: u16 = 1 << 9;
+const XOAUTH2: u16 = 1 << 10;
+#[cfg(feature = "cram-md5")]
+const CRAM_MD5: u16 = 1 << 11;
 
 const SCRAM: [(u16, ScramHash, bool); 4] = [
     (SCRAM_SHA_256_PLUS, ScramHash::Sha256, true),
@@ -46,6 +50,13 @@ pub enum Selected {
     Plain,
     /// ANONYMOUS: [`AnonymousClient`](crate::AnonymousClient).
     Anonymous,
+    /// XOAUTH2: [`XOAuth2Client`](crate::XOAuth2Client). Only after [`Selector::allow_xoauth2`].
+    XOAuth2,
+    /// CRAM-MD5: `CramMd5Client`. Only after `Selector::allow_cram_md5`.
+    #[cfg(feature = "cram-md5")]
+    CramMd5,
+    /// LOGIN: [`LoginClient`](crate::LoginClient). Only after [`Selector::allow_login`].
+    Login,
 }
 
 impl Selected {
@@ -58,6 +69,10 @@ impl Selected {
             Self::OAuthBearer => "OAUTHBEARER",
             Self::Plain => "PLAIN",
             Self::Anonymous => "ANONYMOUS",
+            Self::XOAuth2 => "XOAUTH2",
+            #[cfg(feature = "cram-md5")]
+            Self::CramMd5 => "CRAM-MD5",
+            Self::Login => "LOGIN",
         }
     }
 }
@@ -85,6 +100,10 @@ pub struct Selector {
     token: bool,
     external: bool,
     anonymous: bool,
+    login: bool,
+    xoauth2: bool,
+    #[cfg(feature = "cram-md5")]
+    cram_md5: bool,
 }
 
 impl Selector {
@@ -136,12 +155,37 @@ impl Selector {
         self
     }
 
+    /// Allow the obsolete LOGIN mechanism, for a server that offers nothing better. It needs
+    /// [`password`](Self::password) and [`tls`](Self::tls).
+    #[must_use]
+    pub fn allow_login(mut self) -> Self {
+        self.login = true;
+        self
+    }
+
+    /// Allow the vendor mechanism XOAUTH2, for a server without OAUTHBEARER. It needs
+    /// [`oauth_token`](Self::oauth_token) and [`tls`](Self::tls).
+    #[must_use]
+    pub fn allow_xoauth2(mut self) -> Self {
+        self.xoauth2 = true;
+        self
+    }
+
+    /// Allow CRAM-MD5, for an old server that offers nothing better. It needs [`password`](Self::password). It is
+    /// chosen without TLS too, since it does not send the password.
+    #[cfg(feature = "cram-md5")]
+    #[must_use]
+    pub fn allow_cram_md5(mut self) -> Self {
+        self.cram_md5 = true;
+        self
+    }
+
     /// The best of the `advertised` mechanism names that the client can use, or `None`.
     ///
     /// In order: EXTERNAL; SCRAM-SHA-256-PLUS and SCRAM-SHA-1-PLUS, which need TLS and channel binding;
-    /// SCRAM-SHA-256; SCRAM-SHA-1; OAUTHBEARER and PLAIN, which both need TLS; ANONYMOUS. Names are compared
-    /// exactly (RFC 4422 section 3.1), and one this crate does not build is passed over, LOGIN, CRAM-MD5 and
-    /// XOAUTH2 among them.
+    /// SCRAM-SHA-256; SCRAM-SHA-1; OAUTHBEARER; XOAUTH2; PLAIN; CRAM-MD5; LOGIN; ANONYMOUS. OAUTHBEARER, XOAUTH2,
+    /// PLAIN and LOGIN need TLS. XOAUTH2, CRAM-MD5 and LOGIN are chosen only when the caller has allowed them.
+    /// Names are compared exactly (RFC 4422 section 3.1), and one this crate does not build is passed over.
     ///
     /// SCRAM without TLS is chosen although an eavesdropper can then try passwords against the exchange
     /// (RFC 5802 section 9). Its client also takes only printable US-ASCII credentials.
@@ -154,6 +198,10 @@ impl Selector {
                 "OAUTHBEARER" => OAUTHBEARER,
                 "PLAIN" => PLAIN,
                 "ANONYMOUS" => ANONYMOUS,
+                "LOGIN" => LOGIN,
+                "XOAUTH2" => XOAUTH2,
+                #[cfg(feature = "cram-md5")]
+                "CRAM-MD5" => CRAM_MD5,
                 _ => {
                     let plus = if name.starts_with("SCRAM-") && name.ends_with("-PLUS") {
                         ANY_PLUS
@@ -189,8 +237,18 @@ impl Selector {
         if self.tls && self.token && has(OAUTHBEARER) {
             return Some(Selected::OAuthBearer);
         }
+        if self.tls && self.token && self.xoauth2 && has(XOAUTH2) {
+            return Some(Selected::XOAuth2);
+        }
         if self.tls && self.password && has(PLAIN) {
             return Some(Selected::Plain);
+        }
+        #[cfg(feature = "cram-md5")]
+        if self.password && self.cram_md5 && has(CRAM_MD5) {
+            return Some(Selected::CramMd5);
+        }
+        if self.tls && self.password && self.login && has(LOGIN) {
+            return Some(Selected::Login);
         }
         (self.anonymous && has(ANONYMOUS)).then_some(Selected::Anonymous)
     }

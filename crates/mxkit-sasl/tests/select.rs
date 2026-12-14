@@ -112,3 +112,60 @@ fn mechanism_selection() {
     let many = std::iter::repeat_n("X-UNKNOWN", 100_000).chain(["PLAIN"]);
     assert_eq!(everything().tls().select(many), Some(Selected::Plain));
 }
+
+fn allowing() -> Selector {
+    everything().allow_login().allow_xoauth2().allow_cram_md5()
+}
+
+/// LOGIN, XOAUTH2 and CRAM-MD5 are chosen only when the caller allows them, and each after anything better.
+#[test]
+fn older_mechanisms_are_opted_into() {
+    let old = ["LOGIN", "XOAUTH2", "CRAM-MD5"];
+    assert_eq!(everything().tls().channel_binding().select(old), None);
+    for (selector, name) in [
+        (everything().tls().allow_login(), "LOGIN"),
+        (everything().tls().allow_xoauth2(), "XOAUTH2"),
+        (everything().tls().allow_cram_md5(), "CRAM-MD5"),
+    ] {
+        assert_eq!(selector.select(old).map(Selected::name), Some(name));
+    }
+    assert_eq!(
+        order(allowing().tls().channel_binding()),
+        [
+            "EXTERNAL",
+            "SCRAM-SHA-256-PLUS",
+            "SCRAM-SHA-1-PLUS",
+            "SCRAM-SHA-256",
+            "SCRAM-SHA-1",
+            "OAUTHBEARER",
+            "XOAUTH2",
+            "PLAIN",
+            "CRAM-MD5",
+            "LOGIN",
+            "ANONYMOUS"
+        ]
+    );
+    // Without TLS, of the three only CRAM-MD5, which does not send the password.
+    assert_eq!(
+        order(allowing()),
+        [
+            "EXTERNAL",
+            "SCRAM-SHA-256",
+            "SCRAM-SHA-1",
+            "CRAM-MD5",
+            "ANONYMOUS"
+        ]
+    );
+    // Allowing a mechanism does not supply what it needs.
+    let empty = Selector::new()
+        .tls()
+        .allow_login()
+        .allow_xoauth2()
+        .allow_cram_md5();
+    assert_eq!(empty.select(ALL), None);
+    assert_eq!(order(empty.oauth_token()), ["OAUTHBEARER", "XOAUTH2"]);
+    assert_eq!(
+        order(empty.password()),
+        ["SCRAM-SHA-256", "SCRAM-SHA-1", "PLAIN", "CRAM-MD5", "LOGIN"]
+    );
+}
