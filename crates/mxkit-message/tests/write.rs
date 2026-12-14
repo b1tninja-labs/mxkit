@@ -117,3 +117,19 @@ fn refuses_what_cannot_fit_998_octets() {
     }
     assert_eq!(out, b"");
 }
+
+#[test]
+fn a_name_that_leaves_no_room_on_its_line_is_refused() {
+    let mut out = Vec::new();
+    let name = "X".repeat(998);
+    for value in ["", "a"] {
+        assert_eq!(
+            write_field(&mut out, &name, value, Text::Ascii),
+            Err(WriteError::LineTooLong)
+        );
+    }
+    assert_eq!(out, b"");
+    // With the colon, 998 octets: the value folds onto the next line.
+    assert!(write_field(&mut out, &name[1..], "a", Text::Ascii).is_ok());
+    assert!(out.split(|&b| b == b'\n').all(|line| line.len() <= 999));
+}

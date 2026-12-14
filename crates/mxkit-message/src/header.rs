@@ -416,6 +416,10 @@ pub fn write_field(
     if name.is_empty() || !name.bytes().all(is_ftext) {
         return Err(WriteError::Name);
     }
+    // The name and its colon are on one line whatever follows.
+    if name.len() >= MAX_WRITTEN_LINE {
+        return Err(WriteError::LineTooLong);
+    }
     if value.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
         return Err(WriteError::ForbiddenCharacter);
     }
