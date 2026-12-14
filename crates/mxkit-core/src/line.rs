@@ -86,8 +86,11 @@ impl LineBuffer {
         Self::default()
     }
 
-    /// Append octets received from the transport.
+    /// Append octets received from the transport. Once the buffer is refused for good, they are dropped.
     pub fn push(&mut self, data: &[u8]) {
+        if self.failed.is_some() && self.long.is_none() {
+            return;
+        }
         if self.start > 0 {
             self.buf.drain(..self.start);
             self.start = 0;

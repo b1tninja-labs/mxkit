@@ -154,3 +154,22 @@ fn discarding_is_bounded_holds_nothing_and_only_follows_too_long() {
     let octets: Vec<&[u8]> = line.chunks(1).collect();
     assert_eq!(recovering(&octets, 8, 40), want);
 }
+
+/// Nothing can be read after a bare CR or LF, or a discarded line past its maximum, so nothing more is kept.
+#[test]
+fn a_buffer_refused_for_good_holds_no_more_octets() {
+    let mut bare = LineBuffer::new();
+    bare.push(b"a\nb");
+    assert_eq!(bare.next_line(8), Err(LineError::BareLf));
+    let mut endless = LineBuffer::new();
+    endless.push(b"0123456789");
+    assert!(endless.next_line(8).is_err());
+    assert!(endless.discard_long_line(16));
+    endless.push(b"0123456789");
+    assert_eq!(endless.next_line(8), Err(LineError::TooLong { limit: 16 }));
+    for buffer in [&mut bare, &mut endless] {
+        let held = buffer.len();
+        buffer.push(&[b'x'; 4096]);
+        assert_eq!(buffer.len(), held);
+    }
+}
