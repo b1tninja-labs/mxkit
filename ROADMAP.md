@@ -5,7 +5,7 @@ Written 2026-12-12. The shared layer of the mail kits: `mxkit-core`, `mxkit-mess
 Obligation cell. `[ok]` means the named test passes and would fail if the behaviour regressed; `[open]` means unbuilt,
 with an `#[ignore]` stub. `crates/mxkit-core/tests/roadmap_rows.rs` checks both.
 
-Count: **103 rows are `[ok]`, none is `[open]`**.
+Count: **106 rows are `[ok]`, none is `[open]`**.
 
 ## Order across the mail family
 
@@ -134,6 +134,9 @@ from this workspace (header writing for the trace field, SASL for submission), c
 | [ok] | `msg.param.write`: Parameters are written quoted, or split and percent-encoded when long or not ASCII. | RFC 2231 §3, §4, §7 | `crates/mxkit-message/tests/mime.rs::writing_parameters` |
 | [ok] | `msg.multipart.write`: A multipart body is composed with a caller-supplied boundary that no part holds at the start of a line. | RFC 2046 §5.1.1 | `crates/mxkit-message/tests/multipart.rs::composing_multiparts` |
 | [ok] | `msg.entity.message`: Encapsulated message/rfc822 and message/global entities are walked under the same depth and part limits. | RFC 2046 §5.2.1; RFC 6532 §3.7; RFC 2045 §6.4 | `crates/mxkit-message/tests/multipart.rs::encapsulated_messages` |
+| [ok] | `msg.mailbox.write`: Whatever the display name holds, the written mailbox reads back as that name and the one address given, folded or not. | RFC 5322 §3.4; RFC 2047 §5 | `crates/mxkit-message/tests/mailbox.rs::any_name_reads_back_as_one_mailbox` |
+| [ok] | `msg.mailbox.phrase`: A written phrase is atoms, a quoted string or encoded words, with no special outside quotes and no encoded word inside them. | RFC 5322 §3.2; RFC 2047 §5, §6.2 | `crates/mxkit-message/tests/mailbox.rs::a_phrase_shows_no_specials_outside_quotes` |
+| [ok] | `msg.mailbox.refuse`: Controls, line separators, directional formatting characters and an address a reader could split are refused. | RFC 5322 §3.4.1; RFC 2047 §5 | `crates/mxkit-message/tests/mailbox.rs::an_address_that_readers_could_split_is_not_written` |
 
 ## SASL M1: PLAIN, EXTERNAL, OAUTHBEARER, SCRAM (`mxkit-sasl`)
 

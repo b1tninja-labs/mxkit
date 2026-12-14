@@ -3,11 +3,15 @@
 //!
 //! An address that was read holds no control character, so its text form is safe to write into a header line.
 //! It is not checked against RFC 5321: a protocol crate decides what it will deliver to.
+//!
+//! To write a header that names a person, use [`write_mailbox`], never `format!("{name} <{address}>")`: a name
+//! such as `x <a@evil.example>, ` would add an address.
 
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Write as _};
 
+use crate::charset::Charset;
 use crate::encoded_word::{self, Text};
 use crate::structured::{self, Kind, ListLimits, StructuredError, Token};
 
@@ -19,6 +23,57 @@ pub struct AddrSpec {
 }
 
 impl AddrSpec {
+    /// An address from its two parts, as they are meant: no quotes around the local part.
+    ///
+    /// Only what [`write_mailbox`] will write is accepted.
+    ///
+    /// ```
+    /// use mxkit_message::address::AddrSpec;
+    ///
+    /// let address = AddrSpec::new("a b", "example.org").unwrap();
+    /// assert_eq!(address.to_string(), "\"a b\"@example.org");
+    /// assert!(AddrSpec::new("a", "example.org>, <b@example.net").is_err());
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`MailboxError`].
+    pub fn new(local_part: &str, domain: &str) -> Result<Self, MailboxError> {
+        let address = Self {
+            local: String::from(local_part),
+            domain: String::from(domain),
+        };
+        address.check_writable()?;
+        Ok(address)
+    }
+
+    /// What a parser accepted is not all fit to be written again for other readers.
+    fn check_writable(&self) -> Result<(), MailboxError> {
+        if self.local.len().saturating_add(self.domain.len()) > MAX_ADDRESS {
+            return Err(MailboxError::TooLong { limit: MAX_ADDRESS });
+        }
+        if self.local.chars().chain(self.domain.chars()).any(forbidden) {
+            return Err(MailboxError::ForbiddenCharacter);
+        }
+        let literal = self
+            .domain
+            .strip_prefix('[')
+            .and_then(|d| d.strip_suffix(']'))
+            .is_some_and(|d| {
+                !d.is_empty()
+                    && d.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b".:-".contains(&b))
+            });
+        // An encoded word has no place in an address (RFC 2047 section 5), but some readers decode one there.
+        if self.local.contains("=?")
+            || self.domain.contains("=?")
+            || !(literal || structured::is_dot_atom(&self.domain))
+        {
+            return Err(MailboxError::Address);
+        }
+        Ok(())
+    }
+
     /// The local part as it is meant: without quotes, quoted pairs or comments.
     #[must_use]
     pub fn local_part(&self) -> &str {
@@ -50,6 +105,142 @@ impl fmt::Display for AddrSpec {
         f.write_char('@')?;
         f.write_str(&self.domain)
     }
+}
+
+/// Longest display name [`write_phrase`] takes, in octets.
+pub const MAX_DISPLAY_NAME: usize = 4096;
+
+/// Longest address that is written, local part and domain together, in octets. It fits a line however it has to
+/// be quoted. RFC 5321 sets lower limits for delivery; those are a protocol crate's to apply.
+pub const MAX_ADDRESS: usize = 480;
+
+/// The longest stretch without white space left unencoded, as for an encoded word.
+const MAX_STRETCH: usize = 75;
+
+/// Why a phrase or a mailbox was not written. No variant carries any of the input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MailboxError {
+    /// CR, LF, NUL or another control character (tab is allowed), a line or paragraph separator, or a character
+    /// that embeds, overrides or isolates a text direction.
+    ForbiddenCharacter,
+    /// The name or the address is longer than the limit.
+    TooLong {
+        /// The limit that was exceeded, in octets.
+        limit: usize,
+    },
+    /// The address cannot be written: its domain is neither a dot-atom nor an address literal of letters,
+    /// digits, `.`, `:` and `-`, or one of its parts holds `=?`.
+    Address,
+}
+
+impl fmt::Display for MailboxError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ForbiddenCharacter => f.write_str("forbidden character in a mailbox"),
+            Self::TooLong { limit } => write!(f, "mailbox part longer than {limit} octets"),
+            Self::Address => f.write_str("address cannot be written"),
+        }
+    }
+}
+
+impl core::error::Error for MailboxError {}
+
+/// Controls but tab, the separators U+2028 and U+2029, and the directional formatting characters that reorder
+/// the text around them.
+fn forbidden(c: char) -> bool {
+    (c.is_control() && c != '\t') || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Write `name` as a `phrase` (RFC 5322 section 3.2.5), for a display name or a group name. Nothing in it is
+/// syntax to a reader: the result is one of
+///
+/// * the name itself, when it is atoms separated by single spaces;
+/// * a quoted string with `"` and `\` quoted, when it is other printable US-ASCII;
+/// * encoded words in UTF-8 (RFC 2047 section 5, rule 3), when it holds anything else, holds `=?`, which some
+///   readers decode even inside quotes, or has a stretch of more than 75 octets without white space.
+///
+/// The result is US-ASCII and holds no CR or LF. [`write_field`](crate::header::write_field) folds it at its
+/// white space, and [`decode_phrase`](crate::encoded_word::decode_phrase) gives `name` back.
+///
+/// The name remains a claim by whoever supplied it: it may read like an address. The characters that reorder
+/// text are refused, but right-to-left letters are not, so a program that shows a name next to an address
+/// should isolate the two.
+///
+/// # Errors
+///
+/// [`MailboxError::ForbiddenCharacter`] or [`MailboxError::TooLong`]; nothing is removed or replaced.
+pub fn write_phrase(name: &str) -> Result<String, MailboxError> {
+    if name.len() > MAX_DISPLAY_NAME {
+        return Err(MailboxError::TooLong {
+            limit: MAX_DISPLAY_NAME,
+        });
+    }
+    if name.chars().any(forbidden) {
+        return Err(MailboxError::ForbiddenCharacter);
+    }
+    let printable = name
+        .bytes()
+        .all(|b| b == b'\t' || (b' '..=b'~').contains(&b));
+    let fits = name.split([' ', '\t']).all(|w| w.len() <= MAX_STRETCH);
+    if !printable || !fits || name.contains("=?") {
+        // UTF-8 holds every character, and controls are refused above, so this does not fail.
+        return encoded_word::encode_all(name, Charset::Utf8)
+            .map_err(|_| MailboxError::ForbiddenCharacter);
+    }
+    let atoms = name
+        .split(' ')
+        .all(|word| !word.is_empty() && word.bytes().all(structured::is_atext));
+    if atoms {
+        return Ok(String::from(name));
+    }
+    let mut out = String::with_capacity(name.len() + 2);
+    out.push('"');
+    for c in name.chars() {
+        if c == '"' || c == '\\' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+    Ok(out)
+}
+
+/// Write one mailbox (RFC 5322 section 3.4): `phrase <address>`, or the address alone when there is no name or
+/// an empty one. Whatever the name holds, the result reads as this one mailbox, or nothing is written.
+///
+/// The result is a field body for [`write_field`](crate::header::write_field), and may be joined to others with
+/// `, `. It is US-ASCII unless the address is not; such an address needs
+/// [`Text::Utf8`](crate::header::Text::Utf8).
+///
+/// ```
+/// use mxkit_message::address::{AddrSpec, write_mailbox};
+///
+/// let address = AddrSpec::new("ada", "example.org").unwrap();
+/// let body = write_mailbox(Some("x <a@evil.example>, "), &address).unwrap();
+/// assert_eq!(body, "\"x <a@evil.example>, \" <ada@example.org>");
+/// ```
+///
+/// # Errors
+///
+/// [`MailboxError`]. An address that was read from a message may be one that is not written again.
+pub fn write_mailbox(
+    display_name: Option<&str>,
+    address: &AddrSpec,
+) -> Result<String, MailboxError> {
+    address.check_writable()?;
+    let mut out = String::new();
+    // Writing to a String does not fail.
+    match display_name {
+        Some(name) if !name.is_empty() => {
+            out = write_phrase(name)?;
+            let _ = write!(out, " <{address}>");
+        }
+        _ => {
+            let _ = write!(out, "{address}");
+        }
+    }
+    Ok(out)
 }
 
 /// One mailbox.

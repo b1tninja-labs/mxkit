@@ -8,7 +8,7 @@ What the mail protocol kits share, in Rust: sans-I/O, no `unsafe`, no third-part
 | `mxkit-message` | Internet message format and MIME: header sections, addresses, dates, message identifiers, transfer encodings, encoded words, parameters and multipart, read and written |
 | `mxkit-sasl` | SASL: PLAIN, EXTERNAL, ANONYMOUS, OAUTHBEARER, SCRAM-SHA-1 and SCRAM-SHA-256, the older LOGIN, XOAUTH2 and CRAM-MD5 as clients, the choice among them, and SASLprep |
 
-Not published. `ROADMAP.md` says what is built (103 rows, none open) and the choices still with the owner. Siblings:
+Not published. `ROADMAP.md` says what is built (106 rows, none open) and the choices still with the owner. Siblings:
 `smtpkit`, `pop3kit`, `imapkit`, and `mxweb` (a webmail plan).
 
 `Selector` never picks LOGIN, XOAUTH2 or CRAM-MD5 unless the caller allows it. CRAM-MD5 also needs the cargo feature

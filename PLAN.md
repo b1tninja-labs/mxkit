@@ -43,7 +43,7 @@ Internet message format and MIME, `no_std` with `alloc`, sans-I/O, over `mxkit-c
 | `transfer` | `TransferEncoding`, quoted-printable both ways, base64 bodies |
 | `encoded_word` | decode for `*text` fields, phrases, comments or one word at a time, and encode |
 | `multipart` | `split`, `compose` and the `Entity` tree, encapsulated messages on request |
-| `address` | mailbox and address lists, groups, `AddrSpec` |
+| `address` | mailbox and address lists, groups, `AddrSpec`; writing a phrase and one mailbox |
 | `date`, `id` | date and time values; message identifiers |
 | `occurrence` | the per-field limits, checked only when asked |
 | `structured` | the lexer, error and list limits of the structured fields |
@@ -68,7 +68,10 @@ Choices that shape the API:
 - **New reading is a new method.** `Entity::parse_with_messages` walks into encapsulated messages, so `parse` and
   the public types stay as the sibling kits use them.
 
-Not yet: writing address lists and dates, which no row asks for.
+- **A name is never written raw.** `write_mailbox` and `write_phrase` choose atoms, a quoted string or encoded
+  words from what the name holds, and refuse controls and characters that reorder text.
+
+Not yet: writing groups and dates, which no row asks for. A list of mailboxes is the mailboxes joined with `, `.
 
 ## `mxkit-sasl`: SASL mechanisms
 

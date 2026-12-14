@@ -100,7 +100,7 @@ pub(crate) fn skip_cfws(text: &str, mut at: usize) -> Result<usize, StructuredEr
 }
 
 /// `atext` of RFC 5322 section 3.2.3, with the non-ASCII characters RFC 6532 section 3.2 adds.
-fn is_atext(b: u8) -> bool {
+pub(crate) fn is_atext(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~".contains(&b) || !b.is_ascii()
 }
 

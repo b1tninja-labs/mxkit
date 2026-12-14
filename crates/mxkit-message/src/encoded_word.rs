@@ -380,7 +380,8 @@ fn encode_word(charset: Charset, q: bool, octets: &[u8], out: &mut String) {
 ///
 /// The result is for an unstructured field such as `Subject`. It does not make `text` safe as a display name: in
 /// a phrase, `,`, `<`, `@` and the other specials of RFC 5322 section 3.2.3 are syntax, and text returned
-/// unchanged keeps them.
+/// unchanged keeps them. Write a display name with [`write_phrase`](crate::address::write_phrase) or
+/// [`write_mailbox`](crate::address::write_mailbox).
 ///
 /// Printable US-ASCII that holds nothing looking like an encoded word, and no stretch too long to fold, comes
 /// back unchanged. Anything else becomes encoded words of at most 75 characters, separated by spaces, each
@@ -399,6 +400,11 @@ pub fn encode(text: &str, charset: Charset) -> Result<String, EncodeError> {
     if plain {
         return Ok(text.to_string());
     }
+    encode_all(text, charset)
+}
+
+/// `text` as encoded words whatever it holds. The caller has refused control characters.
+pub(crate) fn encode_all(text: &str, charset: Charset) -> Result<String, EncodeError> {
     let all = charset.encode(text).ok_or(EncodeError::Unrepresentable)?;
     let q = q_width(&all) <= all.len().div_ceil(3) * 4;
     // `=?`, the name, `?Q?` and `?=`.

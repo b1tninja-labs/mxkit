@@ -9,7 +9,7 @@
 //! * [`transfer`]: `Content-Transfer-Encoding`, quoted-printable and base64.
 //! * [`encoded_word`]: the `=?charset?encoding?text?=` form in header text.
 //! * [`multipart`]: splitting a multipart body and walking an entity tree.
-//! * [`address`]: mailbox and address lists, groups included.
+//! * [`address`]: mailbox and address lists, groups included, and writing one mailbox.
 //! * [`date`]: date and time values.
 //! * [`id`]: message identifiers.
 //! * [`occurrence`]: how often each field may occur.
