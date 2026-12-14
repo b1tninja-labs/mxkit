@@ -76,13 +76,14 @@ Not yet: writing groups and dates, which no row asks for. A list of mailboxes is
 ## `mxkit-host`: what a server asks of its host
 
 The design, and what building it showed, is in `docs/host-layers.md`. It is the one crate here that is not sans-I/O:
-`std`, files and the clock, no socket. It depends on `mxkit-sasl` for the SCRAM types, and no protocol crate depends
+`std`, files and the clock, no socket. It depends on `mxkit-sasl` for the SCRAM types, on `mxkit-core` for base64, on `cryptokit` for the constant-time comparison, and no protocol crate depends
 on it.
 
 | Module | Holds |
 |---|---|
 | `account` | `Account`, safe as a path component, by the rules of `smtpkit/docs/store.md` |
-| `identity` | the `Identity` trait; no implementation |
+| `identity` | the `Identity` trait |
+| `users` | `UsersFile`: the users file of `smtpkit-server`, checked without depending on `smtpkit` |
 | `store` | the `MailStore` and `Maildrop` traits, folders, flags, identifiers |
 | `dir` | `DirMailStore`: the delivery store read and deleted from, and a state directory with one file for each account |
 

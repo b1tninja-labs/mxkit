@@ -1,9 +1,9 @@
 # Keeping identity, mailbox and policy apart from the protocols
 
 A proposal, 2026-12-14, and what building the first parts of it showed. No owner decision has been taken on it.
-Built so far: `Directory` in `smtpkit-server` (commit 81fb4e1), and `Identity`, `MailStore`, `Account` and one mail
-store in `crates/mxkit-host`. No server or webmail calls `mxkit-host` yet, so its interfaces are still untried by a
-caller. The signatures below are a summary; the code is the reference.
+Built so far: `Directory` in `smtpkit-server` (commit 81fb4e1), and `Identity`, `MailStore`, `Account`, one identity
+source (`UsersFile`) and one mail store in `crates/mxkit-host`. Its first caller is the POP3 server, `pop3kit-server`;
+no webmail or SMTP server calls it yet. The signatures below are a summary; the code is the reference.
 
 The question: how can `smtpkit`, a webmail and later servers share identity, mailboxes and policy, so that different
 applications can supply them, without those choices leaking into the RFC implementations?
@@ -39,7 +39,7 @@ The protocol layer already meets this: it has no users, files or sockets.
 | Which addresses exist | `smtpkit-server`, `directory::Directory` | a trait; the configuration file's table is its first implementation |
 | Accept or refuse a message | `smtpkit-server`, the sender checks | fixed; settings choose whether a failure refuses |
 | Reading stored mail | `mxkit-host`, `MailStore` | a trait; `DirMailStore` reads the layout of `smtpkit/docs/store.md` |
-| POP3 and IMAP decisions | `pop3kit`'s `Request`, `imapkit`'s `ServerEvent` | the protocol asks and the caller answers; no program does yet |
+| POP3 and IMAP decisions | `pop3kit`'s `Request`, `imapkit`'s `ServerEvent` | the protocol asks and the caller answers; `pop3kit-server` does for POP3 |
 
 When this was proposed the directory, the message decision and the mail store were missing. The message decision
 still is.
@@ -223,12 +223,11 @@ the server-rendered webmail in `mxweb/docs/webmail-design.md`, which would be an
 
 1. `Directory` in `smtpkit-server`, with the present routing table as its first implementation. No behaviour changes.
    Done.
-2. `MailStore` and `Identity` in `mxkit-host`, with the delivery store and the users file behind them. The traits and
-   the delivery store are done; the users file is still behind `smtpkit-server`'s own `Credentials`, and `Identity`
-   has no implementation outside a test.
+2. `MailStore` and `Identity` in `mxkit-host`, with the delivery store and the users file behind them. Done:
+   `UsersFile` reads the file `smtpkit-server` reads. That server still checks with its own `Credentials`.
 3. The webmail, as the first reader of both. It shows whether the interfaces are right.
 4. `MessagePolicy`, with filing into folders, once the store has folders.
-5. A POP3 server over the same traits, then IMAP.
+5. A POP3 server over the same traits, then IMAP. The POP3 server is built: `pop3kit-server`.
 
 ## Questions for the owner
 

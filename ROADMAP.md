@@ -5,7 +5,7 @@ Written 2026-12-12. The shared layer of the mail kits: `mxkit-core`, `mxkit-mess
 Obligation cell. `[ok]` means the named test passes and would fail if the behaviour regressed; `[open]` means unbuilt,
 with an `#[ignore]` stub. `crates/mxkit-core/tests/roadmap_rows.rs` checks both.
 
-Count: **124 rows are `[ok]`, none is `[open]`**.
+Count: **130 rows are `[ok]`, none is `[open]`**.
 
 ## Order across the mail family
 
@@ -210,6 +210,12 @@ from this workspace (header writing for the trace field, SASL for submission), c
 | [ok] | `host.lock`: while the maildrop is locked no one else removes a message of the inbox or moves it out | RFC 1939 §4 | `crates/mxkit-host/tests/dir_store.rs::a_locked_maildrop_loses_no_message_to_others` |
 | [ok] | `host.bounds`: messages and folders held for an account are bounded, and a full listing says there are more | RFC 1939 §8 | `crates/mxkit-host/tests/dir_store.rs::listing_and_folders_are_bounded` |
 | [ok] | `host.debug`: Debug output of the store holds no account and no message text | RFC 1939 §4 | `crates/mxkit-host/tests/dir_store.rs::errors_and_debug_output_hold_nothing_of_the_mail` |
+| [ok] | `host.users.format`: a users-file line written by `smtpkit-server` signs its account in, under any ASCII case | `smtpkit/docs/config.md`, the users file; RFC 5802 §2.1, §3 | `crates/mxkit-host/tests/users_file.rs::lines_smtpkit_wrote_are_accepted` |
+| [ok] | `host.users.refuse`: a wrong password and an unknown name are refused alike | RFC 4616 §2 | `crates/mxkit-host/tests/users_file.rs::a_wrong_password_or_unknown_name_is_refused` |
+| [ok] | `host.users.timing`: an unknown name, and an account with fewer iterations, cost what the dearest account costs | RFC 5802 §9; AGENTS.md invariant 4 | `crates/mxkit-host/tests/users_file.rs::an_unknown_name_costs_what_a_wrong_password_does` |
+| [ok] | `host.users.lines`: a line that is not an entry, or repeats an account, refuses the file and is named by number alone | `smtpkit/docs/config.md`; AGENTS.md invariant 7 | `crates/mxkit-host/tests/users_file.rs::a_line_that_is_not_an_entry_is_named_and_not_quoted` |
+| [ok] | `host.users.bounds`: a users file over 1 MiB is refused, not cut short | AGENTS.md invariant 4 | `crates/mxkit-host/tests/users_file.rs::the_file_is_bounded` |
+| [ok] | `host.users.debug`: Debug output of the accounts holds no name or key | AGENTS.md invariant 7 | `crates/mxkit-host/tests/users_file.rs::debug_output_holds_no_secret` |
 
 ## Open owner decisions
 

@@ -7,9 +7,9 @@ What the mail protocol kits share, in Rust: no `unsafe`, no third-party dependen
 | `mxkit-core` | bounded CRLF line framing, dot-stuffing, base64 |
 | `mxkit-message` | Internet message format and MIME: header sections, addresses, dates, message identifiers, transfer encodings, encoded words, parameters and multipart, read and written |
 | `mxkit-sasl` | SASL: PLAIN, EXTERNAL, ANONYMOUS, OAUTHBEARER, SCRAM-SHA-1 and SCRAM-SHA-256, the older LOGIN, XOAUTH2 and CRAM-MD5 as clients, the choice among them, and SASLprep |
-| `mxkit-host` | what a server asks of its host: the `Identity` and `MailStore` traits, and a store over the `smtpkit` delivery store. Uses files and the clock, opens no socket; no protocol crate depends on it (`docs/host-layers.md`) |
+| `mxkit-host` | what a server asks of its host: the `Identity` and `MailStore` traits, `UsersFile` over the users file of `smtpkit-server`, and a store over the `smtpkit` delivery store. Uses files and the clock, opens no socket; no protocol crate depends on it (`docs/host-layers.md`) |
 
-Not published. `ROADMAP.md` says what is built (124 rows, none open) and the choices still with the owner. Siblings:
+Not published. `ROADMAP.md` says what is built (130 rows, none open) and the choices still with the owner. Siblings:
 `smtpkit`, `pop3kit`, `imapkit`, and `mxweb` (a webmail plan).
 
 `Selector` never picks LOGIN, XOAUTH2 or CRAM-MD5 unless the caller allows it. CRAM-MD5 also needs the cargo feature

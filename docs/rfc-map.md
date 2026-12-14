@@ -96,4 +96,8 @@ Read 2026-12-14 for what a mail store has to give its readers. The protocols the
 | 9051 | IMAP4rev2 | Proposed Standard, current; no erratum on these sections | UID and UIDVALIDITY (§2.3.1.1), system flags (§2.3.2), INBOX and mailbox names (§5.1) |
 | 1939 | POP3 | Internet Standard, current; 2 verified on §7: 529 (a unique-id is never reused while the maildrop exists, applied) and 8627 editorial | exclusive-access lock (§4), no removal outside UPDATE and the report of one that failed (§6), unique-id form and persistence (§7), quotas (§8) |
 
+`UsersFile` holds what `smtpkit`'s `docs/config.md` describes: `StoredKey` and `ServerKey` of RFC 5802 (§2.1, §3), checked
+against a password as RFC 4616 §2 has a server do, with the work made equal for every name (RFC 5802 §9 on what a
+server gives away).
+
 The layout of the delivery store is no standard's: it is `smtpkit`'s `docs/store.md`.
