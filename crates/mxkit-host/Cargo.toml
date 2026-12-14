@@ -1,0 +1,16 @@
+[package]
+name = "mxkit-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "What a mail server asks of its host: who may sign in and where mail lives. Traits, and a store over the smtpkit delivery store. No sockets."
+readme = "../../README.md"
+publish = false
+
+[dependencies]
+# For ScramHash and ScramCredentials, which an identity source answers with.
+mxkit-sasl = { path = "../mxkit-sasl", version = "0.1.0" }
+
+[lints]
+workspace = true

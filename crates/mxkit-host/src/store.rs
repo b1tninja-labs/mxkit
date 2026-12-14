@@ -1,0 +1,317 @@
+//! What a reader of stored mail can ask: folders, messages, flags and identifiers that last.
+
+use std::fmt;
+use std::io::{self, Read};
+use std::ops::{BitOr, BitOrAssign};
+use std::str::FromStr;
+use std::time::SystemTime;
+
+use crate::Account;
+
+/// Why a mail store did not do what was asked. No variant carries a path, an account or anything of a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StoreError {
+    /// The account has no folder of this name.
+    NoSuchFolder,
+    /// There is no such message, or it has gone.
+    NoSuchMessage,
+    /// The folder exists already.
+    FolderExists,
+    /// The folder still holds messages.
+    FolderNotEmpty,
+    /// The name cannot be a folder's, or the inbox was to be removed.
+    InvalidFolder,
+    /// The account has as many folders as it may.
+    TooManyFolders,
+    /// Another session holds the maildrop.
+    Locked,
+    /// The state directory is in use by another store.
+    StateInUse,
+    /// The state directory and the delivery store are the same, or one is inside the other.
+    Overlap,
+    /// Something other than a plain directory or file is where the state directory needs one.
+    NotADirectory,
+    /// The state file cannot be read. It is left as it is: replacing it would lose flags and folders.
+    CorruptState,
+    /// An identifier space is used up.
+    Exhausted,
+    /// The file system refused.
+    Io(io::ErrorKind),
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoSuchFolder => "no such folder",
+            Self::NoSuchMessage => "no such message",
+            Self::FolderExists => "the folder exists",
+            Self::FolderNotEmpty => "the folder is not empty",
+            Self::InvalidFolder => "not a usable folder",
+            Self::TooManyFolders => "too many folders",
+            Self::Locked => "the maildrop is locked",
+            Self::StateInUse => "the state directory is in use",
+            Self::Overlap => "the state directory and the store overlap",
+            Self::NotADirectory => "the state directory has something else where a directory goes",
+            Self::CorruptState => "the mail state file cannot be read",
+            Self::Exhausted => "no identifiers are left",
+            Self::Io(kind) => return write!(f, "the mail store failed: {kind}"),
+        })
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<io::Error> for StoreError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error.kind())
+    }
+}
+
+/// The name of a folder. The inbox is `INBOX` however it is written.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Folder(String);
+
+impl Folder {
+    /// The longest name, in octets.
+    pub const MAX_NAME: usize = 255;
+
+    /// The folder that delivered mail arrives in.
+    #[must_use]
+    pub fn inbox() -> Self {
+        Self("INBOX".into())
+    }
+
+    /// A folder of this name. It is a name and never a path: `/` and `..` mean nothing to the store.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::InvalidFolder`] for an empty or over-long name, or one with a control character, a line or
+    /// paragraph separator or a directional formatting character.
+    pub fn new(name: &str) -> Result<Self, StoreError> {
+        if name.eq_ignore_ascii_case("inbox") {
+            return Ok(Self::inbox());
+        }
+        let bad = |c: char| {
+            c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        };
+        if name.is_empty() || name.len() > Self::MAX_NAME || name.chars().any(bad) {
+            return Err(StoreError::InvalidFolder);
+        }
+        Ok(Self(name.into()))
+    }
+
+    /// The name. It is text a user chose: escape it where it is shown.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The system flags of IMAP (RFC 9051 section 2.3.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub struct Flags(u8);
+
+impl Flags {
+    /// No flag.
+    pub const NONE: Self = Self(0);
+    /// `\Seen`.
+    pub const SEEN: Self = Self(1);
+    /// `\Answered`.
+    pub const ANSWERED: Self = Self(2);
+    /// `\Flagged`.
+    pub const FLAGGED: Self = Self(4);
+    /// `\Deleted`. The message stays until [`MailStore::remove`].
+    pub const DELETED: Self = Self(8);
+    /// `\Draft`.
+    pub const DRAFT: Self = Self(16);
+    /// Every flag.
+    pub const ALL: Self = Self(31);
+
+    /// Whether every flag of `other` is set.
+    #[must_use]
+    pub fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// These flags without those of `other`.
+    #[must_use]
+    pub fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    pub(crate) fn bits(self) -> u8 {
+        self.0
+    }
+
+    pub(crate) fn from_bits(bits: u8) -> Option<Self> {
+        (bits & !Self::ALL.0 == 0).then_some(Self(bits))
+    }
+}
+
+impl BitOr for Flags {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+impl BitOrAssign for Flags {
+    fn bitor_assign(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+}
+
+/// The store's identifier of a message of one account. It stays the same across restarts and moves between
+/// folders, and is never given to another message.
+///
+/// Its text form is 1 to 70 printable US-ASCII characters, fit for a POP3 unique-id (RFC 1939 section 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MessageId {
+    /// When the account's state was made, so that state made anew repeats no identifier.
+    pub(crate) epoch: u64,
+    pub(crate) sequence: u64,
+}
+
+impl fmt::Display for MessageId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:016x}-{:x}", self.epoch, self.sequence)
+    }
+}
+
+/// Reads exactly the text form, as a webmail gets it back in a request.
+impl FromStr for MessageId {
+    type Err = StoreError;
+
+    fn from_str(text: &str) -> Result<Self, StoreError> {
+        let parsed = text.split_once('-').and_then(|(epoch, sequence)| {
+            Some(Self {
+                epoch: u64::from_str_radix(epoch, 16).ok()?,
+                sequence: u64::from_str_radix(sequence, 16).ok()?,
+            })
+        });
+        parsed
+            .filter(|id| id.to_string() == text)
+            .ok_or(StoreError::NoSuchMessage)
+    }
+}
+
+/// One message of a listing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Message {
+    /// The store's identifier.
+    pub id: MessageId,
+    /// The identifier within the folder, for IMAP (RFC 9051 section 2.3.1.1). A move gives a new one.
+    pub uid: u32,
+    /// Octets of the content.
+    pub size: u64,
+    /// When it was delivered, by the clock of the server that took it: a hint.
+    pub arrived: SystemTime,
+    /// The flags set on it.
+    pub flags: Flags,
+}
+
+/// The messages of one folder at one time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Listing {
+    /// The folder's UIDVALIDITY: while it is unchanged, a UID stands for the same message.
+    pub uid_validity: u32,
+    /// The UID the next message to enter the folder gets.
+    pub uid_next: u32,
+    /// In ascending order of UID.
+    pub messages: Vec<Message>,
+    /// The account holds more messages than the store lists. The others appear as these are removed.
+    pub more: bool,
+}
+
+/// Where stored mail is read and what a reader did with it is kept. It does not deliver.
+///
+/// Message content is whatever a stranger sent: parse it as hostile input, and never turn it into markup
+/// unescaped. Every method takes the account, and an identifier means nothing under another one; whether a
+/// session may use an account is the caller's to decide first.
+pub trait MailStore: Send + Sync {
+    /// The account's folders, the inbox first.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`].
+    fn folders(&self, account: &Account) -> Result<Vec<Folder>, StoreError>;
+
+    /// Make a folder.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::FolderExists`], [`StoreError::TooManyFolders`] or another [`StoreError`].
+    fn create_folder(&self, account: &Account, folder: &Folder) -> Result<(), StoreError>;
+
+    /// Remove an empty folder. One made again under the same name has a greater UIDVALIDITY.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::FolderNotEmpty`], [`StoreError::InvalidFolder`] for the inbox, or another [`StoreError`].
+    fn remove_folder(&self, account: &Account, folder: &Folder) -> Result<(), StoreError>;
+
+    /// The messages of a folder now.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`].
+    fn list(&self, account: &Account, folder: &Folder) -> Result<Listing, StoreError>;
+
+    /// The content of a message, to be read in pieces: it can be large.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NoSuchMessage`] or another [`StoreError`].
+    fn open(&self, account: &Account, id: MessageId) -> Result<Box<dyn Read + Send>, StoreError>;
+
+    /// Set the flags of `add` and then clear those of `remove`, in one step, and return what is then set.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NoSuchMessage`] or another [`StoreError`].
+    fn update_flags(
+        &self,
+        account: &Account,
+        id: MessageId,
+        add: Flags,
+        remove: Flags,
+    ) -> Result<Flags, StoreError>;
+
+    /// Move a message to a folder, and return its UID there.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Locked`] for a message of a locked inbox, or another [`StoreError`].
+    fn move_to(&self, account: &Account, id: MessageId, folder: &Folder)
+    -> Result<u32, StoreError>;
+
+    /// Delete a message for good.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Locked`] for a message of a locked inbox, or another [`StoreError`].
+    fn remove(&self, account: &Account, id: MessageId) -> Result<(), StoreError>;
+
+    /// Take the exclusive-access lock a POP3 session holds on the maildrop (RFC 1939 section 4), which is the
+    /// inbox. While it is held no one else can remove a message of the inbox or move it out. New mail still
+    /// arrives. Dropping the result releases the lock.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Locked`] when it is held already.
+    fn lock_maildrop(&self, account: &Account) -> Result<Box<dyn Maildrop>, StoreError>;
+}
+
+/// A held maildrop lock.
+pub trait Maildrop: Send {
+    /// Delete a message of the inbox for good.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NoSuchMessage`] when the inbox has no such message, or another [`StoreError`].
+    fn remove(&mut self, id: MessageId) -> Result<(), StoreError>;
+}

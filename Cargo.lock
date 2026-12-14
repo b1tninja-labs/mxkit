@@ -11,6 +11,13 @@ name = "mxkit-core"
 version = "0.1.0"
 
 [[package]]
+name = "mxkit-host"
+version = "0.1.0"
+dependencies = [
+ "mxkit-sasl",
+]
+
+[[package]]
 name = "mxkit-message"
 version = "0.1.0"
 dependencies = [

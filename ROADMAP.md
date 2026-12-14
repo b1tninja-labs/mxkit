@@ -1,11 +1,11 @@
 # mxkit roadmap: the obligation matrix and the open decisions
 
-Written 2026-12-12. The shared layer of the mail kits: `mxkit-core`, `mxkit-message`, `mxkit-sasl`. Rows are
+Written 2026-12-12. The shared layer of the mail kits: `mxkit-core`, `mxkit-message`, `mxkit-sasl`, `mxkit-host`. Rows are
 `Status | Obligation | Anchor | Test`, the grammar `projecthub sync` reads for Rust projects; the row id leads the
 Obligation cell. `[ok]` means the named test passes and would fail if the behaviour regressed; `[open]` means unbuilt,
 with an `#[ignore]` stub. `crates/mxkit-core/tests/roadmap_rows.rs` checks both.
 
-Count: **106 rows are `[ok]`, none is `[open]`**.
+Count: **124 rows are `[ok]`, none is `[open]`**.
 
 ## Order across the mail family
 
@@ -188,6 +188,29 @@ from this workspace (header writing for the trace field, SASL for submission), c
 |---|---|---|---|
 | [ok] | `sasl.scram.saslprep`: non-ASCII user names and passwords, prepared with SASLprep before hashing | RFC 4013 (errata 1812), RFC 3454, RFC 5802 §2.2, §5.1 | `crates/mxkit-sasl/tests/scram.rs::scram_non_ascii` |
 
+## Host: identity and mail store (`mxkit-host`)
+
+| Status | Obligation | Anchor | Test |
+|---|---|---|---|
+| [ok] | `host.account`: an account name that is not safe as a directory name on every system is refused | `smtpkit/docs/store.md`, mailbox names | `crates/mxkit-host/tests/account.rs::names_that_are_not_safe_directory_names_are_refused` |
+| [ok] | `host.identity`: what an identity source does not provide is refused | RFC 4422 §3 | `crates/mxkit-host/tests/identity.rs::a_password_only_source_offers_nothing_else` |
+| [ok] | `host.layering`: no crate of the workspace depends on the host crate | `docs/host-layers.md` | `crates/mxkit-host/tests/dependencies.rs::no_protocol_crate_depends_on_the_host_crate` |
+| [ok] | `host.store.read`: delivered messages are listed oldest first and read unchanged | `smtpkit/docs/store.md`, what a reader may do | `crates/mxkit-host/tests/dir_store.rs::delivered_messages_are_listed_oldest_first_and_read` |
+| [ok] | `host.store.ignore`: only regular files of `new` with a message name are listed; `tmp` and everything else are ignored | `smtpkit/docs/store.md`, what a reader must ignore | `crates/mxkit-host/tests/dir_store.rs::only_message_files_of_new_are_listed` |
+| [ok] | `host.store.readonly`: nothing in the delivery store is created, renamed or changed; a message is only deleted | `smtpkit/docs/store.md`, what a reader must not do | `crates/mxkit-host/tests/dir_store.rs::the_delivery_store_is_only_ever_changed_by_deleting` |
+| [ok] | `host.store.links`: no link or junction is followed to list, read or delete | `smtpkit/docs/store.md`, what a reader must not do | `crates/mxkit-host/tests/dir_store.rs::links_and_junctions_are_not_followed` |
+| [ok] | `host.store.case`: a directory written in another case is not the mailbox | `smtpkit/docs/store.md`, mailbox names | `crates/mxkit-host/tests/dir_store.rs::a_directory_in_another_case_is_not_the_mailbox` |
+| [ok] | `host.store.delete`: only a regular file is deleted | `smtpkit/docs/store.md`, what a reader may do | `crates/mxkit-host/tests/dir_store.rs::what_took_the_place_of_a_message_is_not_deleted` |
+| [ok] | `host.id.persist`: identifiers and UIDs last across restarts and are not reused | RFC 9051 §2.3.1.1; RFC 1939 §7 | `crates/mxkit-host/tests/dir_store.rs::identifiers_last_across_restarts_and_are_not_reused` |
+| [ok] | `host.id.anew`: state made anew repeats no identifier and lowers no UIDVALIDITY | RFC 9051 §2.3.1.1; RFC 1939 §7 | `crates/mxkit-host/tests/dir_store.rs::state_made_anew_repeats_no_identifier` |
+| [ok] | `host.folder`: a move gives a new, higher UID, and a folder made again a higher UIDVALIDITY | RFC 9051 §2.3.1.1, §5.1 | `crates/mxkit-host/tests/dir_store.rs::folders_are_kept_and_moving_gives_a_new_uid` |
+| [ok] | `host.state.corrupt`: state that cannot be read, or would give an identifier twice, is refused and left as it is | RFC 9051 §2.3.1.1 | `crates/mxkit-host/tests/dir_store.rs::state_that_cannot_be_read_is_left_alone` |
+| [ok] | `host.state.outside`: the state directory is never inside the delivery store, nor around it | `smtpkit/docs/store.md`, what a reader must not do | `crates/mxkit-host/tests/dir_store.rs::the_state_directory_is_outside_the_store` |
+| [ok] | `host.state.owner`: one store at a time holds a state directory | RFC 9051 §2.3.1.1 | `crates/mxkit-host/tests/dir_store.rs::a_state_directory_serves_one_store_at_a_time` |
+| [ok] | `host.lock`: while the maildrop is locked no one else removes a message of the inbox or moves it out | RFC 1939 §4 | `crates/mxkit-host/tests/dir_store.rs::a_locked_maildrop_loses_no_message_to_others` |
+| [ok] | `host.bounds`: messages and folders held for an account are bounded, and a full listing says there are more | RFC 1939 §8 | `crates/mxkit-host/tests/dir_store.rs::listing_and_folders_are_bounded` |
+| [ok] | `host.debug`: Debug output of the store holds no account and no message text | RFC 1939 §4 | `crates/mxkit-host/tests/dir_store.rs::errors_and_debug_output_hold_nothing_of_the_mail` |
+
 ## Open owner decisions
 
 - **W1, name of this workspace (settled 2026-12-12).** The owner asked for `mailkit` and named `mxkit` as the fallback.
@@ -196,6 +219,10 @@ from this workspace (header writing for the trace field, SASL for submission), c
 - **W2, SASL in its own project.** LDAP or XMPP work would want `mxkit-sasl` too. Recommended: keep it here until a
   second consumer outside mail exists.
 
+- **host-D1, where `mxkit-host` lives** and the questions of `docs/host-layers.md`: `SendAs` for `may_send_as`,
+  and whether POP3, IMAP and a webmail must be separate programs over one state directory (today they cannot).
+- **host-D2, `AGENTS.md`.** Its list of crates and invariant 3 (no file or clock in library crates) do not yet name
+  `mxkit-host`, which needs both. Recommendation: say that it is the exception.
 - **message-D1. Leniency for common non-conforming fields.** Unquoted file names with spaces or UTF-8, and encoded
   words inside parameter values, are respectively refused and left as literal text (RFC 2047 §5 forbids the latter).
   Recommendation: keep the strict reader; add a separate opt-in lenient one only when a client needs it.

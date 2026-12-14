@@ -1,0 +1,345 @@
+//! The delivery store, and everything this crate does in it.
+
+use std::collections::{BinaryHeap, HashMap};
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::{Account, StoreError};
+
+/// Longer than any name the writer makes.
+const MAX_NAME: usize = 255;
+
+/// Whether `name` is `^[0-9]{12,}\.[0-9]{9}\.[0-9]+\.[0-9]+$`.
+pub(super) fn is_message_name(name: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let mut parts = name.split('.');
+    name.len() <= MAX_NAME
+        && parts.next().is_some_and(|s| s.len() >= 12 && digits(s))
+        && parts.next().is_some_and(|s| s.len() == 9 && digits(s))
+        && parts.next().is_some_and(digits)
+        && parts.next().is_some_and(digits)
+        && parts.next().is_none()
+}
+
+/// The four numbers of a name, the larger ones held at the largest.
+fn numbers(name: &str) -> [u64; 4] {
+    let mut out = [0; 4];
+    for (slot, part) in out.iter_mut().zip(name.split('.')) {
+        *slot = part.parse().unwrap_or(u64::MAX);
+    }
+    out
+}
+
+/// The time in a message name.
+pub(super) fn arrival(name: &str) -> SystemTime {
+    let [seconds, nanos, ..] = numbers(name);
+    let nanos = u32::try_from(nanos).unwrap_or(0);
+    UNIX_EPOCH
+        .checked_add(Duration::new(seconds, nanos))
+        .unwrap_or(UNIX_EPOCH)
+}
+
+/// What one look at a mailbox found.
+pub(super) struct Found {
+    /// Sizes of the messages that were known, by sequence number.
+    pub(super) known: HashMap<u64, u64>,
+    /// The messages that were not, oldest name first, with their sizes.
+    pub(super) new: Vec<(String, u64)>,
+    /// There were more new ones than were asked for.
+    pub(super) more: bool,
+}
+
+pub(super) struct Delivered {
+    root: PathBuf,
+}
+
+impl Delivered {
+    pub(super) fn open(root: &Path) -> Result<Self, StoreError> {
+        Ok(Self {
+            root: super::real_directory(root)?,
+        })
+    }
+
+    pub(super) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The `new` directory of an account, or `None` when the store has no such directory: it, or one above it,
+    /// is missing, is a link, a junction or not a directory, or is written in another case than the account's.
+    fn mailbox(&self, account: &Account) -> Result<Option<PathBuf>, StoreError> {
+        // A store that has gone, such as a disk not mounted, is not an empty one.
+        if !fs::metadata(&self.root)?.is_dir() {
+            return Err(StoreError::Io(io::ErrorKind::NotADirectory));
+        }
+        let mut path = self.root.clone();
+        for name in [account.domain(), account.local(), "new"] {
+            let child = path.join(name);
+            match fs::symlink_metadata(&child) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => return Ok(None),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e.into()),
+            }
+            // A file system that ignores case would answer for `Example.ORG` too.
+            if !has_entry(&path, name)? {
+                return Ok(None);
+            }
+            path = child;
+        }
+        Ok(Some(path))
+    }
+
+    /// Look through `new`. Memory is bounded by `known` and `limit`, however many entries there are.
+    pub(super) fn scan(
+        &self,
+        account: &Account,
+        known: &HashMap<&str, u64>,
+        limit: usize,
+    ) -> Result<Option<Found>, StoreError> {
+        let Some(directory) = self.mailbox(account)? else {
+            return Ok(None);
+        };
+        let mut found = Found {
+            known: HashMap::new(),
+            new: Vec::new(),
+            more: false,
+        };
+        // The greatest of the oldest `limit` names is on top, to be given up for an older one.
+        let mut oldest = BinaryHeap::new();
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if !is_message_name(&name) {
+                continue;
+            }
+            // Neither call follows a link.
+            let size = match entry.file_type().and_then(|t| {
+                if t.is_file() {
+                    entry.metadata().map(|m| Some(m.len()))
+                } else {
+                    Ok(None)
+                }
+            }) {
+                Ok(Some(size)) => size,
+                Ok(None) => continue,
+                // Gone while we looked: as good as never there.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            if let Some(&sequence) = known.get(name.as_str()) {
+                found.known.insert(sequence, size);
+            } else {
+                oldest.push((numbers(&name), name, size));
+                if oldest.len() > limit {
+                    oldest.pop();
+                    found.more = true;
+                }
+            }
+        }
+        found.new = oldest
+            .into_sorted_vec()
+            .into_iter()
+            .map(|(_, name, size)| (name, size))
+            .collect();
+        Ok(Some(found))
+    }
+
+    /// A message, opened for reading.
+    pub(super) fn read(&self, account: &Account, name: &str) -> Result<File, StoreError> {
+        let directory = self.mailbox(account)?.ok_or(StoreError::NoSuchMessage)?;
+        open_regular(&directory.join(name))
+    }
+
+    /// Delete a message. One that has gone already, or is no longer a regular file, is left be. When the
+    /// mailbox itself cannot be reached that is an error: the message may still be there, and come back.
+    pub(super) fn delete(&self, account: &Account, name: &str) -> Result<(), StoreError> {
+        let directory = self
+            .mailbox(account)?
+            .ok_or(StoreError::Io(io::ErrorKind::NotFound))?;
+        let path = directory.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        }
+        match fs::remove_file(path) {
+            Ok(()) => super::state::sync_directory(&directory),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+/// Whether `directory` has an entry of exactly this name.
+fn has_entry(directory: &Path, name: &str) -> Result<bool, StoreError> {
+    for entry in fs::read_dir(directory)? {
+        if entry?.file_name() == name {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Open a regular file without following a link, also one put there since it was listed.
+fn open_regular(path: &Path) -> Result<File, StoreError> {
+    let gone = |e: io::Error| {
+        if e.kind() == io::ErrorKind::NotFound {
+            StoreError::NoSuchMessage
+        } else {
+            e.into()
+        }
+    };
+    let before = fs::symlink_metadata(path).map_err(gone)?;
+    if !before.is_file() {
+        return Err(StoreError::NoSuchMessage);
+    }
+    let file = open_no_follow(path).map_err(gone)?;
+    if !is_the_same_file(&before, &file.metadata()?) {
+        return Err(StoreError::NoSuchMessage);
+    }
+    Ok(file)
+}
+
+fn open_no_follow(path: &Path) -> io::Result<File> {
+    #[allow(unused_mut)]
+    let mut options = OpenOptions::new();
+    options.read(true);
+    // FILE_FLAG_OPEN_REPARSE_POINT: a link is opened as itself, which the check after it sees.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0020_0000);
+    options.open(path)
+}
+
+/// Whether what was opened is the regular file that was looked at.
+fn is_the_same_file(before: &fs::Metadata, opened: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (before.dev(), before.ino()) != (opened.dev(), opened.ino()) {
+            return false;
+        }
+    }
+    let _ = before;
+    opened.is_file()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_follow_the_pattern() {
+        for good in [
+            "000000000001.000000000.1.0",
+            "1700000000000000000000000.123456789.4294967295.18446744073709551616",
+        ] {
+            assert!(is_message_name(good), "{good}");
+        }
+        for bad in [
+            "",
+            "00000000001.000000000.1.0",
+            "000000000001.00000000.1.0",
+            "000000000001.0000000000.1.0",
+            "000000000001.000000000.1",
+            "000000000001.000000000.1.0.1",
+            "000000000001.000000000..0",
+            "000000000001.000000000.1.",
+            "000000000001.000000000.1.0 ",
+            "000000000001.000000000.1.a",
+            "000000000001.000000000.-1.0",
+            "000000000001.000000000.1.0:x",
+        ] {
+            assert!(!is_message_name(bad), "{bad}");
+        }
+        let long = format!("{}.000000000.1.0", "1".repeat(300));
+        assert!(!is_message_name(&long));
+    }
+
+    /// Names beyond the limit are dropped as they are seen, not gathered and cut down afterwards.
+    #[test]
+    fn a_scan_holds_no_more_new_names_than_asked_for() {
+        let dir = scratch("scan");
+        let new = dir.join("example.org").join("ada").join("new");
+        fs::create_dir_all(&new).unwrap();
+        for seconds in [5, 3, 1, 4, 2] {
+            fs::write(new.join(format!("{seconds:012}.000000000.1.0")), b"x").unwrap();
+        }
+        let account = Account::new("ada", "example.org").unwrap();
+        let store = Delivered::open(&dir).unwrap();
+        let found = store.scan(&account, &HashMap::new(), 2).unwrap().unwrap();
+        let names: Vec<_> = found.new.iter().map(|(name, _)| &name[..12]).collect();
+        assert_eq!(names, ["000000000001", "000000000002"]);
+        assert!(found.more);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mxkit-host-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// What is opened must be a regular file, whatever the look before it said.
+    #[test]
+    fn only_a_regular_file_is_accepted_as_opened() {
+        let dir = scratch("kind");
+        let directory = fs::symlink_metadata(&dir).unwrap();
+        assert!(!is_the_same_file(&directory, &directory));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The guard against a link put in place between the look and the open.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_put_in_place_of_a_file_is_not_followed() {
+        let dir = scratch("swap");
+        let (a, b, link) = (dir.join("a"), dir.join("b"), dir.join("link"));
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        std::os::unix::fs::symlink(&b, &link).unwrap();
+        let looked = fs::symlink_metadata(&a).unwrap();
+        // What a followed link would open.
+        let followed = open_no_follow(&link).unwrap().metadata().unwrap();
+        assert!(!is_the_same_file(&looked, &followed));
+        let same = open_no_follow(&a).unwrap().metadata().unwrap();
+        assert!(is_the_same_file(&looked, &same));
+        assert!(matches!(
+            open_regular(&link),
+            Err(StoreError::NoSuchMessage)
+        ));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// On Windows the link itself is opened, and is not a regular file. A file link needs a privilege to make;
+    /// a junction, which is a reparse point too, does not, but opening any directory needs one more flag.
+    #[cfg(windows)]
+    #[test]
+    fn a_link_put_in_place_of_a_file_is_not_followed() {
+        let dir = scratch("swap");
+        fs::write(dir.join("a"), b"a").unwrap();
+        let file = open_no_follow(&dir.join("a")).unwrap();
+        let looked = fs::symlink_metadata(dir.join("a")).unwrap();
+        assert!(is_the_same_file(&looked, &file.metadata().unwrap()));
+
+        fs::create_dir_all(dir.join("target")).unwrap();
+        let link = dir.join("link");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(dir.join("target"))
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        assert!(matches!(
+            open_regular(&link),
+            Err(StoreError::NoSuchMessage)
+        ));
+        fs::remove_dir(link).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
