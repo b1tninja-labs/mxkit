@@ -1,6 +1,9 @@
 # Keeping identity, mailbox and policy apart from the protocols
 
-A proposal, 2026-12-14. Nothing described here as new exists yet, and no owner decision has been taken on it.
+A proposal, 2026-12-14, and what building the first parts of it showed. No owner decision has been taken on it.
+Built so far: `Directory` in `smtpkit-server` (commit 81fb4e1), and `Identity`, `MailStore`, `Account` and one mail
+store in `crates/mxkit-host`. No server or webmail calls `mxkit-host` yet, so its interfaces are still untried by a
+caller. The signatures below are a summary; the code is the reference.
 
 The question: how can `smtpkit`, a webmail and later servers share identity, mailboxes and policy, so that different
 applications can supply them, without those choices leaking into the RFC implementations?
@@ -33,16 +36,17 @@ The protocol layer already meets this: it has no users, files or sockets.
 | Checking a password | `smtpkit-server`, `auth::Credentials` | a trait; `Server::bind_with` takes any implementation |
 | Storing an accepted message | `smtpkit-server`, `store::Delivery` | a trait; `Server::bind` takes any implementation |
 | DNS answers | `smtpkit-lookup`, `Lookup` | a trait |
-| Which addresses exist | `smtpkit-server`, `policy::Policy` | a concrete struct filled from the configuration file |
+| Which addresses exist | `smtpkit-server`, `directory::Directory` | a trait; the configuration file's table is its first implementation |
 | Accept or refuse a message | `smtpkit-server`, the sender checks | fixed; settings choose whether a failure refuses |
-| Reading stored mail | `smtpkit/docs/store.md` | a file layout, with no code interface |
+| Reading stored mail | `mxkit-host`, `MailStore` | a trait; `DirMailStore` reads the layout of `smtpkit/docs/store.md` |
 | POP3 and IMAP decisions | `pop3kit`'s `Request`, `imapkit`'s `ServerEvent` | the protocol asks and the caller answers; no program does yet |
 
-So two seams are already right, and three are missing: the directory, the message decision and the mail store.
+When this was proposed the directory, the message decision and the mail store were missing. The message decision
+still is.
 
 ## The traits
 
-The signatures show the shape. They are not compiled, and names will change in use.
+The signatures show the shape, and names will change in use.
 
 ### Identity
 
@@ -50,14 +54,19 @@ The signatures show the shape. They are not compiled, and names will change in u
 pub trait Identity: Send + Sync {
     /// Takes as long for an unknown name as for a known one.
     fn check_password(&self, username: &str, password: &[u8]) -> Verdict;
-    /// What SCRAM verifies against; `None` when this source cannot do SCRAM.
-    fn scram(&self, username: &str, hash: ScramHash) -> Option<ScramCredentials>;
+    /// What this source can check.
+    fn mechanisms(&self) -> Mechanisms;
+    /// What SCRAM verifies against: `Found(account, credentials)`, `Unknown` or `Unavailable`.
+    fn scram(&self, username: &str, hash: ScramHash) -> ScramLookup;
     /// A bearer token (OAUTHBEARER).
     fn check_token(&self, token: &[u8]) -> Verdict;
 }
 ```
 
-`Verdict` is the server's present one: accepted as an account, refused, or unavailable. Sources differ in what they
+`Verdict` is the server's present one: accepted as an account, refused, or unavailable. The proposal had `scram`
+return an `Option`, which could not be used: it gave no account for a client that passed, it did not tell an unknown
+user (answered with made-up credentials) from a source that is down, and a server had to name a user to learn whether
+SCRAM was offered at all. Sources differ in what they
 can do. A directory that only checks passwords cannot serve SCRAM, and a token issuer serves neither, so a server
 announces only the mechanisms its identity source supports. `smtpkit-server` offers `PLAIN` alone today.
 
@@ -70,19 +79,31 @@ pub trait Directory: Send + Sync {
     /// Asked for each recipient of a domain this host serves.
     fn resolve(&self, local: &str, domain: &str) -> Resolution;
     /// Whether `user` may send as this address.
-    fn may_send_as(&self, user: &Account, local: &str, domain: &str) -> bool;
+    fn may_send_as(&self, user: &Account, local: &str, domain: &str) -> SendAs;
 }
 
 pub enum Resolution {
-    /// One mailbox, or several for a group. The server bounds the number.
+    /// One mailbox, or several for a group: at most 100 accounts.
     Deliver(Vec<Account>),
     Unknown,
+    TryLater,
+}
+
+pub enum SendAs {
+    Allowed,
+    Refused,
     TryLater,
 }
 ```
 
 This replaces the routing table inside `Policy`. `TryLater` matters: a directory that is down must not turn into
 "no such user". The server keeps the postmaster rule itself (RFC 5321 section 4.5.1), so no directory can drop it.
+
+It is built, in `smtpkit-server` (81fb4e1), with one departure from the proposal that **awaits the owner**:
+`may_send_as` returns `SendAs` (`Allowed`, `Refused`, `TryLater`) and not a `bool`, so that a directory that is down
+does not refuse a submitter for good. The server sets no deadline on either call: an implementation bounds its own and
+answers `TryLater`. The trait and its `Account` are still `smtpkit-server`'s own; `mxkit_host::Account` has the same
+rules, and moving both onto it is not done.
 
 ### Message policy
 
@@ -108,11 +129,14 @@ the server applies what the protocol in use can express.
 ```rust
 pub trait MailStore: Send + Sync {
     fn folders(&self, account: &Account) -> Result<Vec<Folder>, StoreError>;
+    fn create_folder(&self, account: &Account, folder: &Folder) -> Result<(), StoreError>;
+    fn remove_folder(&self, account: &Account, folder: &Folder) -> Result<(), StoreError>;
     fn list(&self, account: &Account, folder: &Folder) -> Result<Listing, StoreError>;
-    fn open(&self, account: &Account, id: &MessageId) -> Result<Box<dyn Read + Send>, StoreError>;
-    fn set_flags(&self, account: &Account, id: &MessageId, flags: Flags) -> Result<(), StoreError>;
-    fn move_to(&self, account: &Account, id: &MessageId, folder: &Folder) -> Result<(), StoreError>;
-    fn remove(&self, account: &Account, id: &MessageId) -> Result<(), StoreError>;
+    fn open(&self, account: &Account, id: MessageId) -> Result<Box<dyn Read + Send>, StoreError>;
+    fn update_flags(&self, account: &Account, id: MessageId, add: Flags, remove: Flags) -> Result<Flags, StoreError>;
+    fn move_to(&self, account: &Account, id: MessageId, folder: &Folder) -> Result<u32, StoreError>;
+    fn remove(&self, account: &Account, id: MessageId) -> Result<(), StoreError>;
+    fn lock_maildrop(&self, account: &Account) -> Result<Box<dyn Maildrop>, StoreError>;
 }
 ```
 
@@ -122,18 +146,48 @@ does:
 - IMAP needs unique identifiers that last across sessions, and a way to tell when they did not
   (RFC 9051 section 2.3.1.1).
 - POP3 takes an exclusive-access lock on the maildrop for a session (RFC 1939 section 4), and its `UIDL` extension
-  needs identifiers that persist (section 7).
+  needs identifiers that persist and are not reused (section 7).
 
-So `Listing` carries each message's identifier, size, arrival time and flags, and the identifier is the store's, not
-a file name that a reader invents. `docs/store.md` forbids a reader to change anything in the delivery store, so an
-implementation over it keeps flags, folders and identifiers in a directory of its own. Delivery stays `Delivery`.
+So a `Listing` carries the folder's UIDVALIDITY and next UID and, for each message, two identifiers, a size, an arrival
+time and flags. `MessageId` is the store's: it stays through moves and restarts, fits a POP3 unique-id, and begins with
+the time the account's state was made, so that state made anew repeats none. The UID is the folder's, ascends, and is
+new after a move, as IMAP requires. `docs/store.md` forbids a reader to change anything in the delivery store but
+deleting, so an implementation over it keeps flags, folders and identifiers in a directory of its own. Delivery stays
+`Delivery`.
+
+What building it changed in the proposal:
+
+- **Folders have to be made and removed**, or `move_to` has nowhere to go. There is no rename yet.
+- **A flag change is one step** (`add`, `remove`). Setting the whole set would let two sessions undo each other.
+- **The maildrop lock is in the trait.** While it is held no one else removes a message of the inbox or moves it out.
+- **A listing is bounded** and says `more` when it left messages out. It keeps the oldest, so that a flood of mail
+  cannot lock an account out: what is listed can be removed, and the rest then appears.
+- **A state directory has one owner**, one `DirMailStore` in one process, since two would give an identifier twice. So
+  POP3, IMAP and a webmail over the same mail have to be one program, or talk to one. `std` has no file lock at Rust
+  1.85 (there is one from 1.89): Windows releases the lock with the process, and elsewhere a crash leaves the file
+  `lock` for the operator to remove.
+- **Restoring the state directory from a backup** takes the counters back, and identifiers given out since are given
+  again. The store cannot see that.
+
+Still missing from the trait, and needed before an IMAP server or a webmail that writes mail:
+
+- **Appending and copying** (IMAP `APPEND` and `COPY`, drafts, sent mail). A reader may not create anything in the
+  delivery store, so such messages need a home in the state directory, and `DirMailStore` then has two kinds of
+  message.
+- **Keywords**, beyond the five system flags.
+- **Folder rename, hierarchy and subscriptions.** A folder name is opaque; an IMAP server also has to refuse or
+  normalise names that are not Net-Unicode (RFC 9051 section 5.1).
+- **Notice of change.** A caller lists again.
+- **Cost.** `DirMailStore` reads the account's state file for every operation and lists the mailbox for every listing.
+  That suits thousands of messages, not hundreds of thousands.
 
 ## What an application cannot change
 
 The traits only choose among things the protocols allow. They cannot turn on relaying for strangers, accept a
 password outside TLS against the server's setting, drop the postmaster, or raise a limit past the server's bound.
 The server checks what comes back: account names stay safe as path components, reply texts stay one clean line, and
-a call that fails or takes too long becomes "try later". No trait receives more of a message or a secret than its job
+an answer that says it cannot tell becomes "try later". No server sets a deadline on a trait call: an implementation
+that asks something elsewhere bounds that itself. No trait receives more of a message or a secret than its job
 needs, and none of them logs either.
 
 ## Configuration
@@ -145,9 +199,9 @@ each one.
 ## Where the traits live
 
 `Identity`, `Directory` and `MailStore` serve SMTP, POP3, IMAP and webmail alike, so they belong in one small crate
-that none of the protocol crates depends on: proposed `mxkit-host`, using `std`, with no sockets. `MessagePolicy`
-is SMTP's and stays in `smtpkit-server`. A test on the dependency graph should keep the protocol crates free of
-both.
+that none of the protocol crates depends on: `mxkit-host`, using `std`, with no sockets. `MessagePolicy`
+is SMTP's and stays in `smtpkit-server`. A test keeps the crates of this workspace free of `mxkit-host`; the protocol
+crates of the sibling repositories have no such test yet. `Directory` is for now in `smtpkit-server`.
 
 ## How an application plugs in
 
@@ -168,14 +222,21 @@ the server-rendered webmail in `mxweb/docs/webmail-design.md`, which would be an
 ## Order of work
 
 1. `Directory` in `smtpkit-server`, with the present routing table as its first implementation. No behaviour changes.
-2. `MailStore` and `Identity` in `mxkit-host`, with the delivery store and the users file behind them.
+   Done.
+2. `MailStore` and `Identity` in `mxkit-host`, with the delivery store and the users file behind them. The traits and
+   the delivery store are done; the users file is still behind `smtpkit-server`'s own `Credentials`, and `Identity`
+   has no implementation outside a test.
 3. The webmail, as the first reader of both. It shows whether the interfaces are right.
 4. `MessagePolicy`, with filing into folders, once the store has folders.
 5. A POP3 server over the same traits, then IMAP.
 
 ## Questions for the owner
 
-- Is `mxkit` the right home for `mxkit-host`, or should it be a project of its own?
+- Is `mxkit` the right home for `mxkit-host`, or should it be a project of its own? It is there for now. It uses
+  files and the clock, which `AGENTS.md` invariant 3 keeps out of the library crates of this workspace.
+- Is `SendAs` in place of a `bool` accepted?
+- Must POP3, IMAP and the webmail be able to run as separate programs over one state directory? That needs a newer
+  compiler for the file lock, or another way to share.
 - Which identity source matters first after the users file?
 - Does the webmail stay a sibling that reads the store, or move to Rust and use `MailStore` directly, as
   `mxweb/docs/webmail-design.md` recommends? The second is what makes step 3 test the interfaces.
