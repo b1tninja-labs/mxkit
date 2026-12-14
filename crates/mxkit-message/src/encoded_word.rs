@@ -378,6 +378,10 @@ fn encode_word(charset: Charset, q: bool, octets: &[u8], out: &mut String) {
 
 /// Make `text` fit for a header field body.
 ///
+/// The result is for an unstructured field such as `Subject`. It does not make `text` safe as a display name: in
+/// a phrase, `,`, `<`, `@` and the other specials of RFC 5322 section 3.2.3 are syntax, and text returned
+/// unchanged keeps them.
+///
 /// Printable US-ASCII that holds nothing looking like an encoded word, and no stretch too long to fold, comes
 /// back unchanged. Anything else becomes encoded words of at most 75 characters, separated by spaces, each
 /// holding whole characters; [`write_field`](crate::header::write_field) folds between them.

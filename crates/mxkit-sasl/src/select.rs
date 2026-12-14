@@ -188,7 +188,7 @@ impl Selector {
     /// Names are compared exactly (RFC 4422 section 3.1), and one this crate does not build is passed over.
     ///
     /// SCRAM without TLS is chosen although an eavesdropper can then try passwords against the exchange
-    /// (RFC 5802 section 9). Its client also takes only printable US-ASCII credentials.
+    /// (RFC 5802 section 9).
     #[must_use]
     pub fn select<'a>(&self, advertised: impl IntoIterator<Item = &'a str>) -> Option<Selected> {
         let mut seen = 0u16;
