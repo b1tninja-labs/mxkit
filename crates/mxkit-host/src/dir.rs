@@ -6,7 +6,11 @@
 //! one file for each account.
 
 mod delivered;
+#[cfg(test)]
+mod probe;
 mod state;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -17,6 +21,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crate::{Account, Flags, Folder, Listing, MailStore, Maildrop, Message, MessageId, StoreError};
 use delivered::Delivered;
 use state::{Record, State, StateDir};
+
+/// Entries in the table of accounts above which the ones nobody uses are dropped.
+const PRUNE_ABOVE: usize = 256;
 
 /// The most messages of one account a store can be told to list.
 pub const MAX_MESSAGES_CEILING: usize = 200_000;
@@ -47,15 +54,59 @@ struct Inner {
     store: Delivered,
     state: StateDir,
     limits: Limits,
-    /// The maildrops locked. Holding the mutex also makes one operation at a time read and write state.
-    locked: Mutex<HashSet<Account>>,
+    /// What is kept for each account in use. The mutex is held only to find or add an entry, never across a
+    /// read of the disk: each account has its own, so that no account waits for another.
+    accounts: Mutex<HashMap<Account, Arc<Slot>>>,
+}
+
+/// What one account has in memory, and the one mutex that serialises every operation on it.
+struct Slot {
+    inner: Mutex<SlotInner>,
+}
+
+#[derive(Default)]
+struct SlotInner {
+    /// A session holds the maildrop.
+    held: bool,
+    /// The account's state as this process last read or wrote it, kept only while a maildrop is held: that
+    /// session is the one that opens its messages one after the other, and nothing else changes the state
+    /// file (one process owns the state directory). Dropped on any error and when the maildrop is released.
+    state: Option<State>,
+    /// The directories above the mailbox were found written exactly as the account's name has them.
+    names_checked: bool,
+}
+
+impl Slot {
+    fn lock(&self) -> MutexGuard<'_, SlotInner> {
+        self.inner.lock().unwrap_or_else(|poisoned| {
+            // A panic in the middle of an operation may have left the state changed and not saved.
+            self.inner.clear_poison();
+            let mut inner = poisoned.into_inner();
+            inner.state = None;
+            inner.names_checked = false;
+            inner
+        })
+    }
+}
+
+/// What an operation sees of its account.
+struct Cx<'a> {
+    state: &'a mut State,
+    held: bool,
+    names_checked: &'a mut bool,
 }
 
 /// The delivery store, read through a state directory of its own.
 ///
 /// One state directory belongs to one `DirMailStore` at a time, in one process: identifiers would otherwise be
-/// given twice. On Windows the system releases the directory when the process ends. Elsewhere the file `lock`
-/// in it stays after a crash, and the operator removes it once no server is running.
+/// given twice. The system releases the directory when the process ends, however it ends: Windows by closing
+/// a file opened with no sharing, and elsewhere, when built with Rust 1.89 or later, by dropping an advisory
+/// lock on the file `~lock`. That file is never trusted for existing, and is not removed. Built with an older
+/// compiler on Unix the file's existence is the lock, and a crash leaves it for the operator to remove.
+///
+/// Operations on different accounts do not wait for each other, and none holds a lock shared by all of them
+/// across a read or write of the disk. While a session holds the maildrop of an account the account's state is
+/// kept in memory: [`list`](MailStore::list) reads it again, and every other call uses what was kept.
 #[derive(Clone)]
 pub struct DirMailStore(Arc<Inner>);
 
@@ -100,7 +151,7 @@ impl DirMailStore {
             store,
             state,
             limits,
-            locked: Mutex::new(HashSet::new()),
+            accounts: Mutex::new(HashMap::new()),
         })))
     }
 }
@@ -110,12 +161,66 @@ struct Scan {
     /// Sizes by sequence number. A message of the state that is not here is not in the store now.
     sizes: HashMap<u64, u64>,
     more: bool,
+    /// The store has the account's mailbox.
+    present: bool,
 }
 
 impl Inner {
-    fn guard(&self) -> MutexGuard<'_, HashSet<Account>> {
-        // State is read from disk for each operation, so a panic elsewhere leaves nothing half done here.
-        self.locked.lock().unwrap_or_else(PoisonError::into_inner)
+    /// The account's entry, made if there is none.
+    fn slot(&self, account: &Account) -> Arc<Slot> {
+        // Nothing here changes in more than one step that a panic could cut.
+        let mut accounts = self.accounts.lock().unwrap_or_else(PoisonError::into_inner);
+        if accounts.len() > PRUNE_ABOVE {
+            // An entry nobody else holds has nothing in it that matters: a held maildrop keeps its own.
+            accounts.retain(|_, slot| Arc::strong_count(slot) > 1);
+        }
+        Arc::clone(accounts.entry(account.clone()).or_insert_with(|| {
+            Arc::new(Slot {
+                inner: Mutex::new(SlotInner::default()),
+            })
+        }))
+    }
+
+    /// Run `f` on the account's state, under the account's lock. `refresh` reads the state again even if it was
+    /// kept. If `f` says it changed the state, it is saved; if anything fails, what was kept is dropped.
+    fn with_state<R>(
+        &self,
+        account: &Account,
+        refresh: bool,
+        f: impl FnOnce(&mut Cx<'_>) -> Result<(R, bool), StoreError>,
+    ) -> Result<R, StoreError> {
+        let slot = self.slot(account);
+        let mut guard = slot.lock();
+        let SlotInner {
+            held,
+            state,
+            names_checked,
+        } = &mut *guard;
+        let held = *held;
+        let outcome = (|| {
+            if refresh {
+                *state = None;
+            }
+            if state.is_none() {
+                *state = Some(self.state.load(account)?);
+            }
+            let current = state.as_mut().ok_or(StoreError::CorruptState)?;
+            let mut cx = Cx {
+                state: current,
+                held,
+                names_checked,
+            };
+            let (out, changed) = f(&mut cx)?;
+            if changed {
+                self.state.save(account, cx.state)?;
+            }
+            Ok(out)
+        })();
+        if outcome.is_err() || !held {
+            guard.state = None;
+            guard.names_checked = false;
+        }
+        outcome
     }
 
     /// Bring the state up to date with what is delivered, and save it if that changed it.
@@ -128,6 +233,7 @@ impl Inner {
             return Ok(Scan {
                 sizes: HashMap::new(),
                 more: false,
+                present: false,
             });
         };
         let mut changed = state.retain(|record| found.known.contains_key(&record.sequence));
@@ -144,98 +250,168 @@ impl Inner {
         if changed {
             self.state.save(account, state)?;
         }
-        Ok(Scan { sizes, more })
+        Ok(Scan {
+            sizes,
+            more,
+            present: true,
+        })
     }
 
-    /// Delete a message for one who holds the lock (`holder`) or one who does not.
-    fn delete(&self, account: &Account, id: MessageId, holder: bool) -> Result<(), StoreError> {
-        let locked = self.guard();
-        let mut state = self.state.load(account)?;
-        let at = state.find(id)?;
-        let in_inbox = state.messages[at].folder == state.inbox_validity();
-        if holder && !in_inbox {
-            return Err(StoreError::NoSuchMessage);
-        }
-        if !holder && in_inbox && locked.contains(account) {
-            return Err(StoreError::Locked);
-        }
-        self.store.delete(account, &state.messages[at].file)?;
-        state.messages.remove(at);
-        self.state.save(account, &state)
+    /// Delete messages of the inbox, for one who holds the lock (`holder`) or one who does not, and take them
+    /// out of the state in one step. Every identifier is tried; the first failure is returned at the end.
+    ///
+    /// The files go first and are made durable, and the state is saved after. A crash between leaves records of
+    /// files that are gone, which the next scan drops; the other order would bring a deleted message back as
+    /// a new one. Nothing here lowers a counter, so no identifier or UID is given twice.
+    fn delete_many(
+        &self,
+        account: &Account,
+        ids: &[MessageId],
+        holder: bool,
+    ) -> Result<(), StoreError> {
+        let first = self.with_state(account, false, |cx| {
+            let mut first = None;
+            let mut note = |error: StoreError| {
+                first.get_or_insert(error);
+            };
+            let inbox = cx.state.inbox_validity();
+            let index: HashMap<MessageId, usize> = cx
+                .state
+                .messages
+                .iter()
+                .enumerate()
+                .map(|(at, record)| (cx.state.id(record), at))
+                .collect();
+            let mut seen = HashSet::new();
+            let mut doomed = Vec::new();
+            for id in ids {
+                if !seen.insert(*id) {
+                    continue;
+                }
+                let Some(&at) = index.get(id) else {
+                    note(StoreError::NoSuchMessage);
+                    continue;
+                };
+                let in_inbox = cx.state.messages[at].folder == inbox;
+                if holder && !in_inbox {
+                    note(StoreError::NoSuchMessage);
+                } else if !holder && in_inbox && cx.held {
+                    note(StoreError::Locked);
+                } else {
+                    doomed.push(at);
+                }
+            }
+            if doomed.is_empty() {
+                return Ok((first, false));
+            }
+            let names: Vec<&str> = doomed
+                .iter()
+                .map(|&at| cx.state.messages[at].file.as_str())
+                .collect();
+            let answers = self
+                .store
+                .delete_many(account, &names, !*cx.names_checked)?;
+            *cx.names_checked = true;
+            let mut gone = HashSet::new();
+            for (&at, answer) in doomed.iter().zip(answers) {
+                match answer {
+                    Ok(()) => {
+                        gone.insert(cx.state.messages[at].sequence);
+                    }
+                    Err(e) => note(e),
+                }
+            }
+            let changed = cx.state.retain(|record| !gone.contains(&record.sequence));
+            Ok((first, changed))
+        })?;
+        first.map_or(Ok(()), Err)
     }
 }
 
 impl MailStore for DirMailStore {
     fn folders(&self, account: &Account) -> Result<Vec<Folder>, StoreError> {
-        let _locked = self.0.guard();
-        let state = self.0.state.load(account)?;
-        Ok(state.folders.iter().map(|f| f.name.clone()).collect())
+        self.0.with_state(account, false, |cx| {
+            Ok((
+                cx.state.folders.iter().map(|f| f.name.clone()).collect(),
+                false,
+            ))
+        })
     }
 
     fn create_folder(&self, account: &Account, folder: &Folder) -> Result<(), StoreError> {
-        let _locked = self.0.guard();
-        let mut state = self.0.state.load(account)?;
-        if state.folder(folder).is_ok() {
-            return Err(StoreError::FolderExists);
-        }
-        if state.folders.len() >= self.0.limits.max_folders {
-            return Err(StoreError::TooManyFolders);
-        }
-        state.add_folder(folder.clone())?;
-        self.0.state.save(account, &state)
+        self.0.with_state(account, false, |cx| {
+            if cx.state.folder(folder).is_ok() {
+                return Err(StoreError::FolderExists);
+            }
+            if cx.state.folders.len() >= self.0.limits.max_folders {
+                return Err(StoreError::TooManyFolders);
+            }
+            cx.state.add_folder(folder.clone())?;
+            Ok(((), true))
+        })
     }
 
     fn remove_folder(&self, account: &Account, folder: &Folder) -> Result<(), StoreError> {
-        let _locked = self.0.guard();
         if *folder == Folder::inbox() {
             return Err(StoreError::InvalidFolder);
         }
-        let mut state = self.0.state.load(account)?;
-        // A message that has left the store does not keep its folder.
-        self.0.scan(account, &mut state)?;
-        let at = state.folder(folder)?;
-        let validity = state.folders[at].validity;
-        if state.messages.iter().any(|m| m.folder == validity) {
-            return Err(StoreError::FolderNotEmpty);
-        }
-        state.folders.remove(at);
-        self.0.state.save(account, &state)
+        self.0.with_state(account, false, |cx| {
+            // A message that has left the store does not keep its folder.
+            let scan = self.0.scan(account, cx.state)?;
+            *cx.names_checked = scan.present;
+            let at = cx.state.folder(folder)?;
+            let validity = cx.state.folders[at].validity;
+            if cx.state.messages.iter().any(|m| m.folder == validity) {
+                return Err(StoreError::FolderNotEmpty);
+            }
+            cx.state.folders.remove(at);
+            Ok(((), true))
+        })
     }
 
     fn list(&self, account: &Account, folder: &Folder) -> Result<Listing, StoreError> {
-        let _locked = self.0.guard();
-        let mut state = self.0.state.load(account)?;
-        let at = state.folder(folder)?;
-        let scan = self.0.scan(account, &mut state)?;
-        let folder = &state.folders[at];
-        let mut messages: Vec<Message> = state
-            .messages
-            .iter()
-            .filter(|m| m.folder == folder.validity)
-            .filter_map(|m: &Record| {
-                Some(Message {
-                    id: state.id(m),
-                    uid: m.uid,
-                    size: *scan.sizes.get(&m.sequence)?,
-                    arrived: delivered::arrival(&m.file),
-                    flags: m.flags,
+        // Always from the disk: this is where what a session holds is brought up to date.
+        self.0.with_state(account, true, |cx| {
+            let at = cx.state.folder(folder)?;
+            let scan = self.0.scan(account, cx.state)?;
+            *cx.names_checked = scan.present;
+            let state = &*cx.state;
+            let folder = &state.folders[at];
+            let mut messages: Vec<Message> = state
+                .messages
+                .iter()
+                .filter(|m| m.folder == folder.validity)
+                .filter_map(|m: &Record| {
+                    Some(Message {
+                        id: state.id(m),
+                        uid: m.uid,
+                        size: *scan.sizes.get(&m.sequence)?,
+                        arrived: delivered::arrival(&m.file),
+                        flags: m.flags,
+                    })
                 })
-            })
-            .collect();
-        messages.sort_unstable_by_key(|m| m.uid);
-        Ok(Listing {
-            uid_validity: folder.validity,
-            uid_next: folder.uid_next,
-            messages,
-            more: scan.more,
+                .collect();
+            messages.sort_unstable_by_key(|m| m.uid);
+            let listing = Listing {
+                uid_validity: folder.validity,
+                uid_next: folder.uid_next,
+                messages,
+                more: scan.more,
+            };
+            Ok((listing, false))
         })
     }
 
     fn open(&self, account: &Account, id: MessageId) -> Result<Box<dyn Read + Send>, StoreError> {
-        let _locked = self.0.guard();
-        let state = self.0.state.load(account)?;
-        let at = state.find(id)?;
-        let file = self.0.store.read(account, &state.messages[at].file)?;
+        let file = self.0.with_state(account, false, |cx| {
+            let at = cx.state.find(id)?;
+            let file =
+                self.0
+                    .store
+                    .read(account, &cx.state.messages[at].file, !*cx.names_checked)?;
+            *cx.names_checked = true;
+            Ok((file, false))
+        })?;
         Ok(Box::new(file))
     }
 
@@ -246,15 +422,13 @@ impl MailStore for DirMailStore {
         add: Flags,
         remove: Flags,
     ) -> Result<Flags, StoreError> {
-        let _locked = self.0.guard();
-        let mut state = self.0.state.load(account)?;
-        let at = state.find(id)?;
-        let flags = (state.messages[at].flags | add).without(remove);
-        if flags != state.messages[at].flags {
-            state.messages[at].flags = flags;
-            self.0.state.save(account, &state)?;
-        }
-        Ok(flags)
+        self.0.with_state(account, false, |cx| {
+            let at = cx.state.find(id)?;
+            let flags = (cx.state.messages[at].flags | add).without(remove);
+            let changed = flags != cx.state.messages[at].flags;
+            cx.state.messages[at].flags = flags;
+            Ok((flags, changed))
+        })
     }
 
     fn move_to(
@@ -263,35 +437,40 @@ impl MailStore for DirMailStore {
         id: MessageId,
         folder: &Folder,
     ) -> Result<u32, StoreError> {
-        let locked = self.0.guard();
-        let mut state = self.0.state.load(account)?;
-        let at = state.find(id)?;
-        let to = state.folder(folder)?;
-        let from = state.messages[at].folder;
-        if from == state.folders[to].validity {
-            return Ok(state.messages[at].uid);
-        }
-        if from == state.inbox_validity() && locked.contains(account) {
-            return Err(StoreError::Locked);
-        }
-        let uid = state.next_uid(to)?;
-        state.messages[at].folder = state.folders[to].validity;
-        state.messages[at].uid = uid;
-        self.0.state.save(account, &state)?;
-        Ok(uid)
+        self.0.with_state(account, false, |cx| {
+            let at = cx.state.find(id)?;
+            let to = cx.state.folder(folder)?;
+            let from = cx.state.messages[at].folder;
+            if from == cx.state.folders[to].validity {
+                return Ok((cx.state.messages[at].uid, false));
+            }
+            if from == cx.state.inbox_validity() && cx.held {
+                return Err(StoreError::Locked);
+            }
+            let uid = cx.state.next_uid(to)?;
+            cx.state.messages[at].folder = cx.state.folders[to].validity;
+            cx.state.messages[at].uid = uid;
+            Ok((uid, true))
+        })
     }
 
     fn remove(&self, account: &Account, id: MessageId) -> Result<(), StoreError> {
-        self.0.delete(account, id, false)
+        self.0.delete_many(account, &[id], false)
     }
 
     fn lock_maildrop(&self, account: &Account) -> Result<Box<dyn Maildrop>, StoreError> {
-        if !self.0.guard().insert(account.clone()) {
-            return Err(StoreError::Locked);
+        let slot = self.0.slot(account);
+        {
+            let mut inner = slot.lock();
+            if inner.held {
+                return Err(StoreError::Locked);
+            }
+            inner.held = true;
         }
         Ok(Box::new(Lock {
             inner: Arc::clone(&self.0),
             account: account.clone(),
+            slot,
         }))
     }
 }
@@ -299,17 +478,26 @@ impl MailStore for DirMailStore {
 struct Lock {
     inner: Arc<Inner>,
     account: Account,
+    slot: Arc<Slot>,
 }
 
 impl Maildrop for Lock {
     fn remove(&mut self, id: MessageId) -> Result<(), StoreError> {
-        self.inner.delete(&self.account, id, true)
+        self.remove_many(&[id])
+    }
+
+    fn remove_many(&mut self, ids: &[MessageId]) -> Result<(), StoreError> {
+        // The lock is this one's, so the operation need only find the account again.
+        self.inner.delete_many(&self.account, ids, true)
     }
 }
 
 impl Drop for Lock {
     fn drop(&mut self) {
-        self.inner.guard().remove(&self.account);
+        let mut inner = self.slot.lock();
+        inner.held = false;
+        inner.state = None;
+        inner.names_checked = false;
     }
 }
 

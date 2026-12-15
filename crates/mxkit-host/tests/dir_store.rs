@@ -646,6 +646,121 @@ fn a_state_directory_serves_one_store_at_a_time() {
     scratch.open();
 }
 
+/// Run by the test below in a process of its own, which holds a state directory until it is killed.
+#[test]
+fn state_directory_holder_for_another_process() {
+    let (Ok(root), Ok(state)) = (
+        std::env::var("MXKIT_TEST_HOLD_ROOT"),
+        std::env::var("MXKIT_TEST_HOLD_STATE"),
+    ) else {
+        return;
+    };
+    let _store = DirMailStore::open(root, state).unwrap();
+    println!("HELD-STATE-DIRECTORY");
+    // Killed by the test; this only ends a holder the test forgot.
+    std::thread::sleep(std::time::Duration::from_secs(120));
+}
+
+#[cfg(any(windows, std_file_lock))]
+struct Holder(std::process::Child);
+
+#[cfg(any(windows, std_file_lock))]
+impl Drop for Holder {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(any(windows, std_file_lock))]
+fn hold_in_another_process(scratch: &Scratch) -> Holder {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "state_directory_holder_for_another_process",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("MXKIT_TEST_HOLD_ROOT", &scratch.root)
+        .env("MXKIT_TEST_HOLD_STATE", &scratch.state)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let held = lines.any(|line| line.is_ok_and(|l| l.ends_with("HELD-STATE-DIRECTORY")));
+    let holder = Holder(child);
+    assert!(held, "the other process did not take the state directory");
+    holder
+}
+
+/// What a crash, SIGKILL or SIGTERM leaves is not a lock: the system gave it up with the process.
+#[test]
+#[cfg(any(windows, std_file_lock))]
+fn a_state_directory_whose_holder_was_killed_is_free_again() {
+    let scratch = Scratch::new();
+    drop(scratch.open());
+    let mut holder = hold_in_another_process(&scratch);
+    assert!(matches!(
+        DirMailStore::open(&scratch.root, &scratch.state),
+        Err(StoreError::StateInUse)
+    ));
+    holder.0.kill().unwrap();
+    holder.0.wait().unwrap();
+    let store = DirMailStore::open(&scratch.root, &scratch.state).unwrap();
+    // And it is held again.
+    assert!(matches!(
+        DirMailStore::open(&scratch.root, &scratch.state),
+        Err(StoreError::StateInUse)
+    ));
+    drop(store);
+}
+
+/// A lock file left in the directory, with no process behind it, is not trusted.
+#[test]
+#[cfg(any(windows, std_file_lock))]
+fn a_lock_file_left_behind_does_not_block_and_is_not_removed_by_a_drop() {
+    let scratch = Scratch::new();
+    drop(scratch.open());
+    let lock = scratch.state.join("~lock");
+    assert!(lock.is_file());
+    fs::write(&lock, "12345 left by a process that is gone").unwrap();
+    let first = scratch.open();
+    assert!(matches!(
+        DirMailStore::open(&scratch.root, &scratch.state),
+        Err(StoreError::StateInUse)
+    ));
+    // A failed second open must not let go of what the first holds, nor delete the file.
+    assert!(lock.is_file());
+    drop(first);
+    assert!(lock.is_file());
+    let second = scratch.open();
+    assert!(matches!(
+        DirMailStore::open(&scratch.root, &scratch.state),
+        Err(StoreError::StateInUse)
+    ));
+    drop(second);
+    scratch.open();
+}
+
+/// The first store dropping after a second one failed to open leaves the next one able to.
+#[test]
+#[cfg(any(windows, std_file_lock))]
+fn the_drop_of_a_store_that_never_held_the_directory_frees_nothing() {
+    let scratch = Scratch::new();
+    let first = scratch.open();
+    for _ in 0..3 {
+        assert!(DirMailStore::open(&scratch.root, &scratch.state).is_err());
+    }
+    assert!(matches!(
+        DirMailStore::open(&scratch.root, &scratch.state),
+        Err(StoreError::StateInUse)
+    ));
+    drop(first);
+    drop(scratch.open());
+}
+
 #[test]
 fn a_link_where_state_goes_is_refused() {
     let scratch = Scratch::new();

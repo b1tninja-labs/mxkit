@@ -68,7 +68,10 @@ impl Delivered {
 
     /// The `new` directory of an account, or `None` when the store has no such directory: it, or one above it,
     /// is missing, is a link, a junction or not a directory, or is written in another case than the account's.
-    fn mailbox(&self, account: &Account) -> Result<Option<PathBuf>, StoreError> {
+    ///
+    /// Each directory is looked at again with every call. `check_names` also lists the ones above it, which
+    /// costs as many entries as they hold: a session that has done so once need not again.
+    fn mailbox(&self, account: &Account, check_names: bool) -> Result<Option<PathBuf>, StoreError> {
         // A store that has gone, such as a disk not mounted, is not an empty one.
         if !fs::metadata(&self.root)?.is_dir() {
             return Err(StoreError::Io(io::ErrorKind::NotADirectory));
@@ -83,7 +86,7 @@ impl Delivered {
                 Err(e) => return Err(e.into()),
             }
             // A file system that ignores case would answer for `Example.ORG` too.
-            if !has_entry(&path, name)? {
+            if check_names && !has_entry(&path, name)? {
                 return Ok(None);
             }
             path = child;
@@ -98,7 +101,7 @@ impl Delivered {
         known: &HashMap<&str, u64>,
         limit: usize,
     ) -> Result<Option<Found>, StoreError> {
-        let Some(directory) = self.mailbox(account)? else {
+        let Some(directory) = self.mailbox(account, true)? else {
             return Ok(None);
         };
         let mut found = Found {
@@ -148,35 +151,66 @@ impl Delivered {
         Ok(Some(found))
     }
 
-    /// A message, opened for reading.
-    pub(super) fn read(&self, account: &Account, name: &str) -> Result<File, StoreError> {
-        let directory = self.mailbox(account)?.ok_or(StoreError::NoSuchMessage)?;
+    /// A message, opened for reading. `check_names` is as for [`mailbox`](Self::mailbox).
+    pub(super) fn read(
+        &self,
+        account: &Account,
+        name: &str,
+        check_names: bool,
+    ) -> Result<File, StoreError> {
+        let directory = self
+            .mailbox(account, check_names)?
+            .ok_or(StoreError::NoSuchMessage)?;
         open_regular(&directory.join(name))
     }
 
-    /// Delete a message. One that has gone already, or is no longer a regular file, is left be. When the
-    /// mailbox itself cannot be reached that is an error: the message may still be there, and come back.
-    pub(super) fn delete(&self, account: &Account, name: &str) -> Result<(), StoreError> {
+    /// Delete messages, and have the deletions on disk once for all of them. One that has gone already, or is
+    /// no longer a regular file, is left be. When the mailbox itself cannot be reached that is an error: the
+    /// messages may still be there, and come back. So is a failure to have the deletions on disk, which leaves
+    /// them done.
+    ///
+    /// The answers are those of each name, in the order given.
+    pub(super) fn delete_many(
+        &self,
+        account: &Account,
+        names: &[&str],
+        check_names: bool,
+    ) -> Result<Vec<Result<(), StoreError>>, StoreError> {
         let directory = self
-            .mailbox(account)?
+            .mailbox(account, check_names)?
             .ok_or(StoreError::Io(io::ErrorKind::NotFound))?;
-        let path = directory.join(name);
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_file() => {}
-            Ok(_) => return Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e.into()),
+        let mut removed = false;
+        let answers = names
+            .iter()
+            .map(|name| {
+                let path = directory.join(name);
+                match fs::symlink_metadata(&path) {
+                    Ok(metadata) if metadata.is_file() => {}
+                    Ok(_) => return Ok(()),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+                    Err(e) => return Err(e.into()),
+                }
+                match fs::remove_file(path) {
+                    Ok(()) => {
+                        removed = true;
+                        Ok(())
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                    Err(e) => Err(e.into()),
+                }
+            })
+            .collect();
+        if removed {
+            super::state::sync_directory(&directory)?;
         }
-        match fs::remove_file(path) {
-            Ok(()) => super::state::sync_directory(&directory),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.into()),
-        }
+        Ok(answers)
     }
 }
 
 /// Whether `directory` has an entry of exactly this name.
 fn has_entry(directory: &Path, name: &str) -> Result<bool, StoreError> {
+    #[cfg(test)]
+    super::probe::bump(|c| c.listings += 1);
     for entry in fs::read_dir(directory)? {
         if entry?.file_name() == name {
             return Ok(true);

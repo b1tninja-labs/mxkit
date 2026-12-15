@@ -248,7 +248,7 @@ impl StateDir {
         if root.starts_with(store) || store.starts_with(&root) {
             return Err(StoreError::Overlap);
         }
-        let lock = DirectoryLock::take(&root.join("lock"))?;
+        let lock = DirectoryLock::take(&root)?;
         Ok(Self { root, _lock: lock })
     }
 
@@ -283,6 +283,11 @@ impl StateDir {
             }
             Err(e) => return Err(e.into()),
         }
+        #[cfg(test)]
+        {
+            super::probe::bump(|c| c.state_reads += 1);
+            super::probe::at_read(account.local());
+        }
         let octets = read_bounded(&path, MAX_STATE)?;
         std::str::from_utf8(&octets)
             .ok()
@@ -292,6 +297,13 @@ impl StateDir {
 
     /// Replace the account's state file in one step, and have it on disk on return.
     pub(super) fn save(&self, account: &Account, state: &State) -> Result<(), StoreError> {
+        #[cfg(test)]
+        {
+            if super::probe::saves_fail() {
+                return Err(StoreError::Io(io::ErrorKind::Other));
+            }
+            super::probe::bump(|c| c.state_saves += 1);
+        }
         let directory = self.account(account)?;
         let (new, path) = (directory.join("state.new"), directory.join("state"));
         // Left by a crash, or put there by someone: not to be written through.
@@ -306,11 +318,17 @@ impl StateDir {
             .open(&new)?;
         file.write_all(state.write().as_bytes())?;
         file.sync_all()?;
+        #[cfg(test)]
+        super::probe::bump(|c| c.syncs += 1);
         drop(file);
         fs::rename(&new, &path)?;
         // Windows writes the rename's metadata when the renamed file is flushed.
         #[cfg(windows)]
-        OpenOptions::new().write(true).open(&path)?.sync_all()?;
+        {
+            OpenOptions::new().write(true).open(&path)?.sync_all()?;
+            #[cfg(test)]
+            super::probe::bump(|c| c.syncs += 1);
+        }
         sync_directory(&directory)
     }
 }
@@ -328,6 +346,8 @@ fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, StoreError> {
 /// Have the entries of a directory on disk. A file system that answers that it cannot is taken as it is.
 #[cfg(unix)]
 pub(super) fn sync_directory(directory: &Path) -> Result<(), StoreError> {
+    #[cfg(test)]
+    super::probe::bump(|c| c.syncs += 1);
     match File::open(directory)?.sync_all() {
         Err(e)
             if !matches!(
@@ -345,6 +365,8 @@ pub(super) fn sync_directory(directory: &Path) -> Result<(), StoreError> {
 #[cfg(not(unix))]
 #[allow(clippy::unnecessary_wraps)]
 pub(super) fn sync_directory(_directory: &Path) -> Result<(), StoreError> {
+    #[cfg(test)]
+    super::probe::bump(|c| c.syncs += 1);
     Ok(())
 }
 
@@ -364,22 +386,38 @@ fn private_file_options() -> OpenOptions {
     options
 }
 
-/// The file `lock` of a state directory, held while the store lives.
+/// The name of the lock file in the state directory. No address can spell it: `~` is outside what an account's
+/// parts may hold, so no account's directory can be this entry. (Until this name, the file was `lock`, which an
+/// account in a domain of that name collided with.)
+const LOCK_NAME: &str = "~lock";
+
+/// What keeps a second store out of a state directory, until the process ends, however it ends.
+///
+/// The kernel's own "gone with the process" is what holds it, and the file [`LOCK_NAME`] is only where it is
+/// held: its existence, and what it holds, never decide anything, so a file left by a crash, a kill or a power
+/// cut does not block the next start, and no process removes one that another process may be using.
+///
+/// - Windows opens the file with no sharing, which the system gives up when the process ends.
+/// - Elsewhere a compiler whose `std` has `File::try_lock` (Rust 1.89 and later; the minimum Rust version of
+///   this workspace is lower, so `build.rs` decides) takes an advisory lock on it, which the kernel drops with
+///   the process. Advisory locks bind those that ask, and every `DirMailStore` does; they may not hold over
+///   some network file systems, where the state directory should not be.
+/// - Built with an older compiler on Unix there is only the file's existence, which a crash leaves behind for
+///   the operator to remove.
 struct DirectoryLock {
-    #[cfg(windows)]
+    #[cfg(any(windows, std_file_lock))]
     _file: File,
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(std_file_lock)))]
     path: PathBuf,
 }
 
 impl DirectoryLock {
-    /// Opened with no sharing, which the system gives up when the process ends.
     #[cfg(windows)]
-    fn take(path: &Path) -> Result<Self, StoreError> {
+    fn take(root: &Path) -> Result<Self, StoreError> {
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
-        match options.open(path) {
+        match options.open(root.join(LOCK_NAME)) {
             Ok(file) => Ok(Self { _file: file }),
             // ERROR_SHARING_VIOLATION.
             Err(e) if e.raw_os_error() == Some(32) => Err(StoreError::StateInUse),
@@ -387,24 +425,39 @@ impl DirectoryLock {
         }
     }
 
-    /// `std` has no file lock at the minimum Rust version, so the file's existence is the lock.
-    #[cfg(not(windows))]
-    fn take(path: &Path) -> Result<Self, StoreError> {
+    #[cfg(all(not(windows), std_file_lock))]
+    #[allow(clippy::incompatible_msrv)] // Only built where `build.rs` found a compiler that has it.
+    fn take(root: &Path) -> Result<Self, StoreError> {
+        use std::fs::TryLockError;
+
+        let file = private_file_options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(root.join(LOCK_NAME))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { _file: file }),
+            Err(TryLockError::WouldBlock) => Err(StoreError::StateInUse),
+            Err(TryLockError::Error(e)) => Err(e.into()),
+        }
+    }
+
+    #[cfg(all(unix, not(std_file_lock)))]
+    fn take(root: &Path) -> Result<Self, StoreError> {
+        let path = root.join(LOCK_NAME);
         match private_file_options()
             .write(true)
             .create_new(true)
-            .open(path)
+            .open(&path)
         {
-            Ok(_) => Ok(Self {
-                path: path.to_owned(),
-            }),
+            Ok(_) => Ok(Self { path }),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(StoreError::StateInUse),
             Err(e) => Err(e.into()),
         }
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(all(unix, not(std_file_lock)))]
 impl Drop for DirectoryLock {
     fn drop(&mut self) {
         // Left behind it only asks the operator to remove it.

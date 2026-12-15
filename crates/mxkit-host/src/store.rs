@@ -314,4 +314,36 @@ pub trait Maildrop: Send {
     ///
     /// [`StoreError::NoSuchMessage`] when the inbox has no such message, or another [`StoreError`].
     fn remove(&mut self, id: MessageId) -> Result<(), StoreError>;
+
+    /// Delete messages of the inbox for good, all of those named and as one batch, as a POP3 session does at
+    /// its end (RFC 1939 section 6). An implementation with a cost for each change to its records should take
+    /// it once for all.
+    ///
+    /// Every identifier is tried, and one that fails does not stop the rest. A message that is gone is not
+    /// back, and one that stays is still listed with the identifier it had: no identifier is ever given to
+    /// another message. The first failure is returned once every identifier has been tried, so that a caller
+    /// knows that something was left, and a retry with the same list removes what remains. An identifier named
+    /// twice is removed once. [`StoreError::NoSuchMessage`] is returned for an identifier the inbox does not
+    /// have, as [`remove`](Self::remove) does.
+    ///
+    /// The default calls [`remove`](Self::remove) for each identifier.
+    ///
+    /// # Errors
+    ///
+    /// The first [`StoreError`] of an identifier that could not be removed.
+    fn remove_many(&mut self, ids: &[MessageId]) -> Result<(), StoreError> {
+        let mut first = Ok(());
+        let mut seen = std::collections::HashSet::new();
+        for id in ids {
+            if !seen.insert(*id) {
+                continue;
+            }
+            if let Err(e) = self.remove(*id) {
+                if first.is_ok() {
+                    first = Err(e);
+                }
+            }
+        }
+        first
+    }
 }

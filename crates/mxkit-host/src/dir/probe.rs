@@ -1,0 +1,105 @@
+//! Counters and hooks for the tests of this module. Per thread, so tests that run side by side do not see
+//! each other's work: an operation is counted on the thread that made it.
+
+use std::cell::Cell;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Counts {
+    /// State files read.
+    pub(super) state_reads: usize,
+    /// State files written.
+    pub(super) state_saves: usize,
+    /// Calls that ask the disk to have something durable.
+    pub(super) syncs: usize,
+    /// Directories listed to check the case of a name.
+    pub(super) listings: usize,
+}
+
+thread_local! {
+    static COUNTS: Cell<Counts> = const { Cell::new(Counts { state_reads: 0, state_saves: 0, syncs: 0, listings: 0 }) };
+    static FAIL_SAVES: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn bump(change: impl FnOnce(&mut Counts)) {
+    COUNTS.with(|c| {
+        let mut counts = c.get();
+        change(&mut counts);
+        c.set(counts);
+    });
+}
+
+pub(super) fn counts() -> Counts {
+    COUNTS.with(Cell::get)
+}
+
+/// Make saves on this thread fail, as a crash just before them would.
+pub(super) fn fail_saves(fail: bool) {
+    FAIL_SAVES.with(|f| f.set(fail));
+}
+
+pub(super) fn saves_fail() -> bool {
+    FAIL_SAVES.with(Cell::get)
+}
+
+/// A gate a read of one account's state waits at.
+#[derive(Default)]
+pub(super) struct Gate {
+    state: Mutex<(bool, bool)>,
+    changed: Condvar,
+}
+
+impl Gate {
+    /// Wait until a reader is inside.
+    pub(super) fn wait_entered(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        while !state.0 {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    pub(super) fn release(&self) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).1 = true;
+        self.changed.notify_all();
+    }
+
+    fn pass(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.0 = true;
+        self.changed.notify_all();
+        while !state.1 {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+static GATES: Mutex<Vec<(String, Arc<Gate>)>> = Mutex::new(Vec::new());
+
+/// Hold every read of the state of the account with this local part at a gate. Tests use a local part of their
+/// own.
+pub(super) fn gate_reads_of(local: &str) -> Arc<Gate> {
+    let gate = Arc::new(Gate::default());
+    GATES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push((local.to_owned(), Arc::clone(&gate)));
+    gate
+}
+
+pub(super) fn at_read(local: &str) {
+    let gate = GATES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find(|(l, _)| l == local)
+        .map(|(_, g)| Arc::clone(g));
+    if let Some(gate) = gate {
+        gate.pass();
+    }
+}
