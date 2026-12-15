@@ -164,8 +164,16 @@ What building it changed in the proposal:
   cannot lock an account out: what is listed can be removed, and the rest then appears.
 - **A state directory has one owner**, one `DirMailStore` in one process, since two would give an identifier twice. So
   POP3, IMAP and a webmail over the same mail have to be one program, or talk to one. `std` has no file lock at Rust
-  1.85 (there is one from 1.89): Windows releases the lock with the process, and elsewhere a crash leaves the file
-  `lock` for the operator to remove.
+  1.85 (there is one from 1.89, `File::try_lock`). Windows releases the lock with the process. `build.rs` asks `rustc`
+  for its version and, from 1.89, Unix takes an advisory lock on the file `~lock` that the kernel drops with the
+  process, so a kill or a crash leaves nothing to remove; the file is never trusted for existing. Built with an older
+  compiler on Unix, a crash leaves the file for the operator to remove. `~` is outside what an address can spell, so
+  no account collides with it.
+- **A batch removal and a kept state.** `Maildrop::remove_many` removes a list of messages with one write of the
+  state and one sync of the mailbox directory: the files go first, then the state is saved, so a crash leaves records
+  of files that are gone (a scan drops them) and never a deleted message that comes back, and no counter goes down.
+  While a maildrop is held its account's state is kept in memory, `list` reads it again, and no lock shared by all
+  accounts is held across disk I/O.
 - **Restoring the state directory from a backup** takes the counters back, and identifiers given out since are given
   again. The store cannot see that.
 
