@@ -181,8 +181,18 @@ What building it changed in the proposal:
 - **A batch removal and a kept state.** `Maildrop::remove_many` removes a list of messages with one write of the
   state and one sync of the mailbox directory: the files go first, then the state is saved, so a crash leaves records
   of files that are gone (a scan drops them) and never a deleted message that comes back, and no counter goes down.
-  While a maildrop is held its account's state is kept in memory, `list` reads it again, and no lock shared by all
-  accounts is held across disk I/O.
+  No lock shared by all accounts is held across disk I/O.
+- **A kept state is checked, not trusted.** The state of an account stays in memory between calls (for every held
+  maildrop, and for at most eight accounts without one, so that a burst of `open` and `update_flags` from a session that
+  holds no maildrop, as IMAP's does, reads and parses the file once). Each call first looks at the state file: a
+  generation counter in its second line, which every save by this crate raises, together with the file's length and
+  modification time, a few octets to read. If they are what the kept state was read or written with it is used,
+  else the file is read again. A writer that follows the format is always seen. A change by hand that keeps both
+  the length and the modification time (to the file system's resolution) is not, and nothing but this crate is
+  meant to write there. A state file from before the counter has none and reads as generation 0.
+  `MailStore::update_flags_many` changes the flags of many messages with one look and one save; the default
+  calls `update_flags` for each. The delivery directories are looked at on every call without a held maildrop,
+  since another program writes there.
 - **Restoring the state directory from a backup** takes the counters back, and identifiers given out since are given
   again. The store cannot see that.
 
@@ -195,8 +205,10 @@ Still missing from the trait, and needed before an IMAP server or a webmail that
 - **Folder rename, hierarchy and subscriptions.** A folder name is opaque; an IMAP server also has to refuse or
   normalise names that are not Net-Unicode (RFC 9051 section 5.1).
 - **Notice of change.** A caller lists again.
-- **Cost.** `DirMailStore` reads the account's state file for every operation and lists the mailbox for every listing.
-  That suits thousands of messages, not hundreds of thousands.
+- **Cost.** A listing scans the mailbox directory, and a call without a held maildrop looks at the delivery
+  directories for the case of their names. A state is read when its file changed, a message is found by an index
+  and a flag change is a save with syncs (one for a batch). That suits thousands of messages, not hundreds of
+  thousands.
 
 ## What an application cannot change
 
