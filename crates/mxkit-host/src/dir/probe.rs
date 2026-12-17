@@ -8,6 +8,8 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 pub(super) struct Counts {
     /// State files read.
     pub(super) state_reads: usize,
+    /// State files looked at, to see whether one kept in memory is still the file's.
+    pub(super) state_checks: usize,
     /// State files written.
     pub(super) state_saves: usize,
     /// Calls that ask the disk to have something durable.
@@ -17,7 +19,7 @@ pub(super) struct Counts {
 }
 
 thread_local! {
-    static COUNTS: Cell<Counts> = const { Cell::new(Counts { state_reads: 0, state_saves: 0, syncs: 0, listings: 0 }) };
+    static COUNTS: Cell<Counts> = const { Cell::new(Counts { state_reads: 0, state_checks: 0, state_saves: 0, syncs: 0, listings: 0 }) };
     static FAIL_SAVES: Cell<bool> = const { Cell::new(false) };
 }
 

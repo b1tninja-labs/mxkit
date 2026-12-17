@@ -281,6 +281,29 @@ pub trait MailStore: Send + Sync {
         remove: Flags,
     ) -> Result<Flags, StoreError>;
 
+    /// [`update_flags`](Self::update_flags) for many messages, as one batch: each entry is a message, the flags to
+    /// set and the flags to clear, applied in order, so that an identifier named twice sees its first change.
+    /// Returns what each message then has, in the order of `changes`; a message that fails (a
+    /// [`StoreError::NoSuchMessage`], for one) fails alone, and does not stop the rest.
+    ///
+    /// An implementation with a cost for each change to its records should take it once for all. The default
+    /// calls [`update_flags`](Self::update_flags) for each entry, which is right for a store with no such cost.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] that stops the whole batch, such as state that cannot be read or saved. Then no entry of
+    /// `changes` is to be taken as done. The default never returns one.
+    fn update_flags_many(
+        &self,
+        account: &Account,
+        changes: &[(MessageId, Flags, Flags)],
+    ) -> Result<Vec<Result<Flags, StoreError>>, StoreError> {
+        Ok(changes
+            .iter()
+            .map(|&(id, add, remove)| self.update_flags(account, id, add, remove))
+            .collect())
+    }
+
     /// Move a message to a folder, and return its UID there.
     ///
     /// # Errors

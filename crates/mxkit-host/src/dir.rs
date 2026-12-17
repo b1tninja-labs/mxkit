@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::{Account, Flags, Folder, Listing, MailStore, Maildrop, Message, MessageId, StoreError};
@@ -24,6 +25,10 @@ use state::{Record, State, StateDir};
 
 /// Entries in the table of accounts above which the ones nobody uses are dropped.
 const PRUNE_ABOVE: usize = 256;
+
+/// Most accounts whose state is kept in memory while nobody holds their maildrop. A state kept for a held
+/// maildrop is not counted: a session owns that one.
+const IDLE_KEPT: usize = 8;
 
 /// The most messages of one account a store can be told to list.
 pub const MAX_MESSAGES_CEILING: usize = 200_000;
@@ -56,7 +61,42 @@ struct Inner {
     limits: Limits,
     /// What is kept for each account in use. The mutex is held only to find or add an entry, never across a
     /// read of the disk: each account has its own, so that no account waits for another.
-    accounts: Mutex<HashMap<Account, Arc<Slot>>>,
+    accounts: Mutex<Table>,
+    /// Accounts whose state is kept in memory without a held maildrop, at most [`IDLE_KEPT`].
+    idle_kept: Arc<AtomicUsize>,
+}
+
+/// The accounts in use, and when the table next looks for the ones that are not.
+struct Table {
+    slots: HashMap<Account, Arc<Slot>>,
+    /// The size past which the next look is made. After a look it is half as much again as what stayed, so that
+    /// a table of entries that all are in use is not searched on every call: the cost of a look is spread
+    /// over the entries added since.
+    prune_at: usize,
+    #[cfg(test)]
+    prunes: usize,
+}
+
+/// One of the places for [`IDLE_KEPT`]; given back when it is dropped, with whatever it was for.
+struct IdleToken(Arc<AtomicUsize>);
+
+impl IdleToken {
+    fn take(counter: &Arc<AtomicUsize>) -> Option<Self> {
+        let mut now = counter.load(Ordering::Acquire);
+        while now < IDLE_KEPT {
+            match counter.compare_exchange_weak(now, now + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Some(Self(Arc::clone(counter))),
+                Err(seen) => now = seen,
+            }
+        }
+        None
+    }
+}
+
+impl Drop for IdleToken {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// What one account has in memory, and the one mutex that serialises every operation on it.
@@ -68,11 +108,15 @@ struct Slot {
 struct SlotInner {
     /// A session holds the maildrop.
     held: bool,
-    /// The account's state as this process last read or wrote it, kept only while a maildrop is held: that
-    /// session is the one that opens its messages one after the other, and nothing else changes the state
-    /// file (one process owns the state directory). Dropped on any error and when the maildrop is released.
+    /// The account's state as this process last read or wrote it. Used only while the state file still looks as
+    /// it did then ([`State`]'s stamp: its generation, length and time, a few octets to look at), so a change
+    /// made behind its back is read again. Dropped on any error, and for a state that has no exact stamp.
     state: Option<State>,
-    /// The directories above the mailbox were found written exactly as the account's name has them.
+    /// The place in [`IDLE_KEPT`] that `state` takes while nobody holds the maildrop. Without one the state
+    /// is not kept.
+    idle: Option<IdleToken>,
+    /// The directories above the mailbox were found written exactly as the account's name has them. Only while a
+    /// maildrop is held: the delivery store is another program's.
     names_checked: bool,
 }
 
@@ -83,6 +127,7 @@ impl Slot {
             self.inner.clear_poison();
             let mut inner = poisoned.into_inner();
             inner.state = None;
+            inner.idle = None;
             inner.names_checked = false;
             inner
         })
@@ -107,8 +152,11 @@ struct Cx<'a> {
 /// this is. Builds of the two kinds do not protect one directory from each other.
 ///
 /// Operations on different accounts do not wait for each other, and none holds a lock shared by all of them
-/// across a read or write of the disk. While a session holds the maildrop of an account the account's state is
-/// kept in memory: [`list`](MailStore::list) reads it again, and every other call uses what was kept.
+/// across a read or write of the disk. An account's state is kept in memory between calls, for a few accounts
+/// at a time when nobody holds the maildrop and for every held one, and is used for as long as the state file
+/// still looks as it did when it was read or written: a generation counter in the file, its length and its time
+/// are looked at on each call, and the file is read again when they differ. The directories of the delivery store
+/// are looked at again on each call, except under a held maildrop.
 #[derive(Clone)]
 pub struct DirMailStore(Arc<Inner>);
 
@@ -153,7 +201,13 @@ impl DirMailStore {
             store,
             state,
             limits,
-            accounts: Mutex::new(HashMap::new()),
+            accounts: Mutex::new(Table {
+                slots: HashMap::new(),
+                prune_at: PRUNE_ABOVE,
+                #[cfg(test)]
+                prunes: 0,
+            }),
+            idle_kept: Arc::new(AtomicUsize::new(0)),
         })))
     }
 }
@@ -171,24 +225,29 @@ impl Inner {
     /// The account's entry, made if there is none.
     fn slot(&self, account: &Account) -> Arc<Slot> {
         // Nothing here changes in more than one step that a panic could cut.
-        let mut accounts = self.accounts.lock().unwrap_or_else(PoisonError::into_inner);
-        if accounts.len() > PRUNE_ABOVE {
+        let mut table = self.accounts.lock().unwrap_or_else(PoisonError::into_inner);
+        if table.slots.len() > table.prune_at {
             // An entry nobody else holds has nothing in it that matters: a held maildrop keeps its own.
-            accounts.retain(|_, slot| Arc::strong_count(slot) > 1);
+            table.slots.retain(|_, slot| Arc::strong_count(slot) > 1);
+            table.prune_at = PRUNE_ABOVE.max(table.slots.len() + table.slots.len() / 2);
+            #[cfg(test)]
+            {
+                table.prunes += 1;
+            }
         }
-        Arc::clone(accounts.entry(account.clone()).or_insert_with(|| {
+        Arc::clone(table.slots.entry(account.clone()).or_insert_with(|| {
             Arc::new(Slot {
                 inner: Mutex::new(SlotInner::default()),
             })
         }))
     }
 
-    /// Run `f` on the account's state, under the account's lock. `refresh` reads the state again even if it was
-    /// kept. If `f` says it changed the state, it is saved; if anything fails, what was kept is dropped.
+    /// Run `f` on the account's state, under the account's lock. A state kept from before is used if the file
+    /// still looks as it did, else the file is read. If `f` says it changed the state, it is saved; if anything
+    /// fails, what was kept is dropped.
     fn with_state<R>(
         &self,
         account: &Account,
-        refresh: bool,
         f: impl FnOnce(&mut Cx<'_>) -> Result<(R, bool), StoreError>,
     ) -> Result<R, StoreError> {
         let slot = self.slot(account);
@@ -197,11 +256,18 @@ impl Inner {
             held,
             state,
             names_checked,
+            ..
         } = &mut *guard;
         let held = *held;
         let outcome = (|| {
-            if refresh {
-                *state = None;
+            if let Some(kept) = state.as_ref() {
+                let looks_the_same = match kept.stamp() {
+                    Some(stamp) => self.state.stamp(account)? == Some(stamp),
+                    None => false,
+                };
+                if !looks_the_same {
+                    *state = None;
+                }
             }
             if state.is_none() {
                 *state = Some(self.state.load(account)?);
@@ -214,15 +280,37 @@ impl Inner {
             };
             let (out, changed) = f(&mut cx)?;
             if changed {
-                self.state.save(account, cx.state)?;
+                self.state.save(account, current)?;
             }
             Ok(out)
         })();
-        if outcome.is_err() || !held {
-            guard.state = None;
-            guard.names_checked = false;
+        if outcome.is_err() {
+            *state = None;
         }
+        self.settle(&mut guard, held);
         outcome
+    }
+
+    /// After an operation: what stays in the slot. A held maildrop keeps its state; otherwise a state with an
+    /// exact stamp stays if there is a place for it.
+    fn settle(&self, inner: &mut SlotInner, held: bool) {
+        if held {
+            inner.idle = None;
+        } else {
+            inner.names_checked = false;
+            let keepable = inner.state.as_ref().is_some_and(|s| s.stamp().is_some());
+            if keepable && inner.idle.is_none() {
+                inner.idle = IdleToken::take(&self.idle_kept);
+            }
+            if !keepable || inner.idle.is_none() {
+                inner.state = None;
+                inner.idle = None;
+            }
+        }
+        if inner.state.is_none() {
+            inner.idle = None;
+            inner.names_checked = false;
+        }
     }
 
     /// Bring the state up to date with what is delivered, and save it if that changed it.
@@ -273,7 +361,7 @@ impl Inner {
         ids: &[MessageId],
         holder: bool,
     ) -> Result<(), StoreError> {
-        let (first, missing) = self.with_state(account, false, |cx| {
+        let (first, missing) = self.with_state(account, |cx| {
             let mut first = None;
             let mut missing = false;
             let mut note = |error: StoreError| {
@@ -345,7 +433,7 @@ impl Inner {
 
 impl MailStore for DirMailStore {
     fn folders(&self, account: &Account) -> Result<Vec<Folder>, StoreError> {
-        self.0.with_state(account, false, |cx| {
+        self.0.with_state(account, |cx| {
             Ok((
                 cx.state.folders.iter().map(|f| f.name.clone()).collect(),
                 false,
@@ -354,7 +442,7 @@ impl MailStore for DirMailStore {
     }
 
     fn create_folder(&self, account: &Account, folder: &Folder) -> Result<(), StoreError> {
-        self.0.with_state(account, false, |cx| {
+        self.0.with_state(account, |cx| {
             if cx.state.folder(folder).is_ok() {
                 return Err(StoreError::FolderExists);
             }
@@ -370,7 +458,7 @@ impl MailStore for DirMailStore {
         if *folder == Folder::inbox() {
             return Err(StoreError::InvalidFolder);
         }
-        self.0.with_state(account, false, |cx| {
+        self.0.with_state(account, |cx| {
             // A message that has left the store does not keep its folder.
             let scan = self.0.scan(account, cx.state)?;
             *cx.names_checked = scan.present;
@@ -385,8 +473,8 @@ impl MailStore for DirMailStore {
     }
 
     fn list(&self, account: &Account, folder: &Folder) -> Result<Listing, StoreError> {
-        // Always from the disk: this is where what a session holds is brought up to date.
-        self.0.with_state(account, true, |cx| {
+        // The delivery store is scanned each time; the state is read again only if its file changed.
+        self.0.with_state(account, |cx| {
             let at = cx.state.folder(folder)?;
             let scan = self.0.scan(account, cx.state)?;
             *cx.names_checked = scan.present;
@@ -418,7 +506,7 @@ impl MailStore for DirMailStore {
     }
 
     fn open(&self, account: &Account, id: MessageId) -> Result<Box<dyn Read + Send>, StoreError> {
-        let file = self.0.with_state(account, false, |cx| {
+        let file = self.0.with_state(account, |cx| {
             let at = cx.state.find(id)?;
             let file =
                 self.0
@@ -437,12 +525,34 @@ impl MailStore for DirMailStore {
         add: Flags,
         remove: Flags,
     ) -> Result<Flags, StoreError> {
-        self.0.with_state(account, false, |cx| {
+        self.0.with_state(account, |cx| {
             let at = cx.state.find(id)?;
             let flags = (cx.state.messages[at].flags | add).without(remove);
             let changed = flags != cx.state.messages[at].flags;
             cx.state.messages[at].flags = flags;
             Ok((flags, changed))
+        })
+    }
+
+    fn update_flags_many(
+        &self,
+        account: &Account,
+        changes: &[(MessageId, Flags, Flags)],
+    ) -> Result<Vec<Result<Flags, StoreError>>, StoreError> {
+        // One look at the state and one save for the whole batch.
+        self.0.with_state(account, |cx| {
+            let mut any = false;
+            let mut answers = Vec::with_capacity(changes.len());
+            for &(id, add, remove) in changes {
+                answers.push(cx.state.find(id).map(|at| {
+                    let record = &mut cx.state.messages[at];
+                    let flags = (record.flags | add).without(remove);
+                    any |= flags != record.flags;
+                    record.flags = flags;
+                    flags
+                }));
+            }
+            Ok((answers, any))
         })
     }
 
@@ -452,7 +562,7 @@ impl MailStore for DirMailStore {
         id: MessageId,
         folder: &Folder,
     ) -> Result<u32, StoreError> {
-        self.0.with_state(account, false, |cx| {
+        self.0.with_state(account, |cx| {
             let at = cx.state.find(id)?;
             let to = cx.state.folder(folder)?;
             let from = cx.state.messages[at].folder;
@@ -511,8 +621,7 @@ impl Drop for Lock {
     fn drop(&mut self) {
         let mut inner = self.slot.lock();
         inner.held = false;
-        inner.state = None;
-        inner.names_checked = false;
+        self.inner.settle(&mut inner, false);
     }
 }
 

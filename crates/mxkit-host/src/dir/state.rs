@@ -34,12 +34,40 @@ pub(super) struct State {
     epoch: u64,
     next_sequence: u64,
     last_validity: u32,
+    /// How many times this state was saved: one more for each save, so that no two states of one account that
+    /// differ have the same `(epoch, generation)`. 0 for a file written before it was kept.
+    generation: u64,
     /// The inbox first.
     pub(super) folders: Vec<FolderState>,
     pub(super) messages: Vec<Record>,
+    /// Where a message is in `messages`, by its sequence number. Kept in step by [`retain`](Self::retain) and
+    /// [`add`](Self::add), the only things that move or add records.
+    index: HashMap<u64, usize>,
+    /// What the file looked like when this was read or written, if that is known exactly.
+    stamp: Option<Stamp>,
+}
+
+/// What of a state file can be seen without reading all of it. A state kept in memory is the file's current one
+/// when the file's stamp is the one it was read or written with.
+///
+/// `epoch` and `generation` are in the first lines and change with every save by this crate, whoever the writer;
+/// `len` and `modified` catch a change that does not go through it. A change by hand that keeps both the length
+/// and the modification time (to the resolution of the file system) escapes: the state directory belongs to one
+/// process, and nothing else is expected to write there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Stamp {
+    epoch: u64,
+    generation: u64,
+    len: u64,
+    modified: Option<SystemTime>,
 }
 
 impl State {
+    /// What the file looked like when this was read or written, if that is known exactly.
+    pub(super) fn stamp(&self) -> Option<Stamp> {
+        self.stamp
+    }
+
     fn new() -> Result<Self, StoreError> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -48,8 +76,11 @@ impl State {
             epoch: u64::try_from(now.as_nanos()).unwrap_or(u64::MAX),
             next_sequence: 1,
             last_validity: 0,
+            generation: 0,
             folders: Vec::new(),
             messages: Vec::new(),
+            index: HashMap::new(),
+            stamp: None,
         };
         state.add_folder(Folder::inbox())?;
         Ok(state)
@@ -90,9 +121,12 @@ impl State {
     }
 
     pub(super) fn find(&self, id: MessageId) -> Result<usize, StoreError> {
-        self.messages
-            .iter()
-            .position(|m| self.id(m) == id)
+        if id.epoch != self.epoch {
+            return Err(StoreError::NoSuchMessage);
+        }
+        self.index
+            .get(&id.sequence)
+            .copied()
             .ok_or(StoreError::NoSuchMessage)
     }
 
@@ -107,7 +141,20 @@ impl State {
     pub(super) fn retain(&mut self, keep: impl Fn(&Record) -> bool) -> bool {
         let before = self.messages.len();
         self.messages.retain(|m| keep(m));
-        self.messages.len() != before
+        let changed = self.messages.len() != before;
+        if changed {
+            self.reindex();
+        }
+        changed
+    }
+
+    fn reindex(&mut self) {
+        self.index = self
+            .messages
+            .iter()
+            .enumerate()
+            .map(|(at, m)| (m.sequence, at))
+            .collect();
     }
 
     pub(super) fn next_uid(&mut self, folder: usize) -> Result<u32, StoreError> {
@@ -121,6 +168,7 @@ impl State {
         let sequence = self.next_sequence;
         self.next_sequence = sequence.checked_add(1).ok_or(StoreError::Exhausted)?;
         let uid = self.next_uid(0)?;
+        self.index.insert(sequence, self.messages.len());
         self.messages.push(Record {
             sequence,
             folder: self.inbox_validity(),
@@ -133,8 +181,8 @@ impl State {
 
     fn write(&self) -> String {
         let mut out = format!(
-            "{HEADING}\n{:x} {} {}\n",
-            self.epoch, self.next_sequence, self.last_validity
+            "{HEADING}\n{:x} {} {} {}\n",
+            self.epoch, self.next_sequence, self.last_validity, self.generation
         );
         // Writing to a String does not fail.
         for f in &self.folders {
@@ -162,13 +210,16 @@ impl State {
         if lines.next()? != HEADING {
             return None;
         }
-        let mut head = lines.next()?.split(' ');
+        let (epoch, next_sequence, last_validity, generation) = parse_head(lines.next()?)?;
         let mut state = Self {
-            epoch: u64::from_str_radix(head.next()?, 16).ok()?,
-            next_sequence: head.next()?.parse().ok()?,
-            last_validity: head.next()?.parse().ok()?,
+            epoch,
+            next_sequence,
+            last_validity,
+            generation,
             folders: Vec::new(),
             messages: Vec::new(),
+            index: HashMap::new(),
+            stamp: None,
         };
         let mut next_uids = HashMap::new();
         let mut names = HashSet::new();
@@ -217,8 +268,43 @@ impl State {
                 _ => return None,
             }
         }
-        (state.folders.first()?.name == Folder::inbox()).then_some(state)
+        if state.folders.first()?.name != Folder::inbox() {
+            return None;
+        }
+        state.reindex();
+        Some(state)
     }
+}
+
+/// The second line of a state file: epoch (hex), next sequence number, last validity and, from the version
+/// that keeps one, the generation. A file written before that has none, and is generation 0.
+fn parse_head(line: &str) -> Option<(u64, u64, u32, u64)> {
+    let mut head = line.split(' ');
+    let epoch = u64::from_str_radix(head.next()?, 16).ok()?;
+    let next_sequence = head.next()?.parse().ok()?;
+    let last_validity = head.next()?.parse().ok()?;
+    let generation = match head.next() {
+        Some(generation) => generation.parse().ok()?,
+        None => 0,
+    };
+    head.next()
+        .is_none()
+        .then_some((epoch, next_sequence, last_validity, generation))
+}
+
+/// `(epoch, generation)` from the beginning of a state file, which may stop anywhere after its second line.
+fn parse_prefix(prefix: &[u8]) -> Option<(u64, u64)> {
+    // A cut in the middle of a character is not in the lines wanted: they are ASCII.
+    let text = String::from_utf8_lossy(prefix);
+    let mut lines = text.splitn(3, '\n');
+    if lines.next()? != HEADING {
+        return None;
+    }
+    let head = lines.next()?;
+    // The line has to be whole.
+    lines.next()?;
+    let (epoch, _, _, generation) = parse_head(head)?;
+    Some((epoch, generation))
 }
 
 /// The state directory, held by one store at a time.
@@ -277,8 +363,8 @@ impl StateDir {
             Ok(metadata) if metadata.is_file() => {}
             Ok(_) => return Err(StoreError::CorruptState),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let state = State::new()?;
-                self.save(account, &state)?;
+                let mut state = State::new()?;
+                self.save(account, &mut state)?;
                 return Ok(state);
             }
             Err(e) => return Err(e.into()),
@@ -288,15 +374,54 @@ impl StateDir {
             super::probe::bump(|c| c.state_reads += 1);
             super::probe::at_read(account.local());
         }
-        let octets = read_bounded(&path, MAX_STATE)?;
-        std::str::from_utf8(&octets)
+        let file = File::open(&path)?;
+        let modified = file.metadata()?.modified().ok();
+        let octets = read_bounded_from(file, MAX_STATE)?;
+        let mut state = std::str::from_utf8(&octets)
             .ok()
             .and_then(State::read)
-            .ok_or(StoreError::CorruptState)
+            .ok_or(StoreError::CorruptState)?;
+        // From the one file that was read: its bytes, and the time of the handle it was read through.
+        state.stamp = Some(Stamp {
+            epoch: state.epoch,
+            generation: state.generation,
+            len: octets.len() as u64,
+            modified,
+        });
+        Ok(state)
     }
 
-    /// Replace the account's state file in one step, and have it on disk on return.
-    pub(super) fn save(&self, account: &Account, state: &State) -> Result<(), StoreError> {
+    /// What the account's state file looks like now, from its first lines and its metadata. `None` where there
+    /// is no file that this crate wrote; that is for [`load`](Self::load) to say.
+    pub(super) fn stamp(&self, account: &Account) -> Result<Option<Stamp>, StoreError> {
+        #[cfg(test)]
+        super::probe::bump(|c| c.state_checks += 1);
+        let path = self.account(account)?.join("state");
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => return Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        }
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let metadata = file.metadata()?;
+        let mut prefix = Vec::with_capacity(HEAD_BYTES);
+        file.take(HEAD_BYTES as u64).read_to_end(&mut prefix)?;
+        Ok(parse_prefix(&prefix).map(|(epoch, generation)| Stamp {
+            epoch,
+            generation,
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        }))
+    }
+
+    /// Replace the account's state file in one step, and have it on disk on return. Each save is one
+    /// generation more, and the state is stamped with what it left on disk.
+    pub(super) fn save(&self, account: &Account, state: &mut State) -> Result<(), StoreError> {
         #[cfg(test)]
         {
             if super::probe::saves_fail() {
@@ -304,6 +429,11 @@ impl StateDir {
             }
             super::probe::bump(|c| c.state_saves += 1);
         }
+        state.stamp = None;
+        state.generation = state
+            .generation
+            .checked_add(1)
+            .ok_or(StoreError::Exhausted)?;
         let directory = self.account(account)?;
         let (new, path) = (directory.join("state.new"), directory.join("state"));
         // Left by a crash, or put there by someone: not to be written through.
@@ -329,14 +459,30 @@ impl StateDir {
             #[cfg(test)]
             super::probe::bump(|c| c.syncs += 1);
         }
-        sync_directory(&directory)
+        sync_directory(&directory)?;
+        // Only what was just written counts: if the file is not what was written (someone else's, or not
+        // readable now), nothing is kept against it.
+        state.stamp = self
+            .stamp(account)
+            .ok()
+            .flatten()
+            .filter(|s| (s.epoch, s.generation) == (state.epoch, state.generation));
+        Ok(())
     }
 }
 
+/// Enough of the beginning of a state file for its first two lines.
+const HEAD_BYTES: usize = 160;
+
 /// The whole of a state file, which may not be longer than `max` octets.
+#[allow(dead_code)] // Read by the lock that looks for a proof of holding, and by a test.
 fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, StoreError> {
+    read_bounded_from(File::open(path)?, max)
+}
+
+fn read_bounded_from(file: File, max: u64) -> Result<Vec<u8>, StoreError> {
     let mut octets = Vec::new();
-    File::open(path)?.take(max + 1).read_to_end(&mut octets)?;
+    file.take(max + 1).read_to_end(&mut octets)?;
     if octets.len() as u64 > max {
         return Err(StoreError::CorruptState);
     }
@@ -545,6 +691,62 @@ mod tests {
         assert_eq!(read_bounded(&path, 5).unwrap(), b"12345");
         assert_eq!(read_bounded(&path, 4), Err(StoreError::CorruptState));
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn the_head_is_read_with_or_without_a_generation() {
+        assert_eq!(parse_head("10 5 7 3"), Some((16, 5, 7, 3)));
+        assert_eq!(parse_head("10 5 7"), Some((16, 5, 7, 0)));
+        for bad in ["", "10 5", "10 5 7 x", "10 5 7 3 4", "g 5 7 3", "10 5 7 -1"] {
+            assert_eq!(parse_head(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_prefix_of_a_state_file_gives_its_epoch_and_generation() {
+        let text = format!("{HEADING}\n10 5 7 3\nf 1 1 INBOX\nend\n");
+        for cut in [text.len(), 40, 33] {
+            // Cut after the second line's end it is the same.
+            assert_eq!(
+                parse_prefix(&text.as_bytes()[..cut]),
+                Some((16, 3)),
+                "{cut}"
+            );
+        }
+        // Cut inside the second line, or before it: not whole.
+        for cut in [0, 5, HEADING.len() + 1, HEADING.len() + 5] {
+            assert_eq!(parse_prefix(&text.as_bytes()[..cut]), None, "{cut}");
+        }
+        assert_eq!(parse_prefix(b"other\n10 5 7 3\nx"), None);
+        assert_eq!(parse_prefix(b"\xff\xfe\n10 5 7 3\nx"), None);
+    }
+
+    #[test]
+    fn every_save_is_one_generation_more_and_leaves_a_stamp_that_matches_the_file() {
+        let base = std::env::temp_dir().join(format!("mxkit-host-gen-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("mail")).unwrap();
+        let root = fs::canonicalize(base.join("mail")).unwrap();
+        let dir = StateDir::open(&base.join("state"), &root).unwrap();
+        let account = Account::new("ada", "example.org").unwrap();
+        let mut state = dir.load(&account).unwrap();
+        let first = state.generation;
+        assert_eq!(first, 1);
+        for n in 1..=3 {
+            dir.save(&account, &mut state).unwrap();
+            assert_eq!(state.generation, first + n);
+            let stamp = state.stamp().expect("stamped");
+            assert_eq!(dir.stamp(&account).unwrap(), Some(stamp));
+        }
+        // What was written reads back with the generation, and is not the same stamp as before a save.
+        let again = dir.load(&account).unwrap();
+        assert_eq!(again.generation, state.generation);
+        assert_eq!(again.stamp(), state.stamp());
+        let before = state.stamp();
+        dir.save(&account, &mut state).unwrap();
+        assert_ne!(state.stamp(), before);
+        drop(dir);
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[cfg(unix)]

@@ -67,13 +67,16 @@ fn ids(store: &DirMailStore, account: &Account) -> Vec<MessageId> {
 fn a_held_maildrop_reads_state_and_lists_the_directories_once() {
     let dirs = Dirs::new("cache");
     dirs.deliver(&ada(), 20);
+    // Its state exists, and a store that has not read it is the one that does.
+    let first = dirs.open();
+    first.folders(&ada()).unwrap();
+    drop(first);
     let store = dirs.open();
-    // Its state exists, so that a read is what the next listing does.
-    store.folders(&ada()).unwrap();
     let _lock = store.lock_maildrop(&ada()).unwrap();
+    let before = probe::counts();
     let ids = ids(&store, &ada());
     let after_list = probe::counts();
-    assert_eq!(after_list.state_reads, 1);
+    assert_eq!(after_list.state_reads, before.state_reads + 1);
 
     for id in &ids {
         store.open(&ada(), *id).unwrap();
@@ -92,24 +95,287 @@ fn a_held_maildrop_reads_state_and_lists_the_directories_once() {
     assert_eq!(now.state_saves, after_list.state_saves + 1);
     assert_eq!(now.listings, after_list.listings);
 
-    // Listing again is where it is brought up to date: it reads once more.
+    // Listing again scans the delivery store, and does not read what the file still says it holds.
     store.list(&ada(), &Folder::inbox()).unwrap();
-    assert_eq!(probe::counts().state_reads, after_list.state_reads + 1);
+    assert_eq!(probe::counts().state_reads, after_list.state_reads);
 }
 
-/// The control for the test above: without a held maildrop nothing is kept.
+/// Without a held maildrop the state of an account is kept too, for a burst of calls, but the directories of
+/// the delivery store, which another program writes, are looked at each time.
 #[test]
-fn without_a_held_maildrop_state_is_read_for_each_call() {
+fn without_a_held_maildrop_a_burst_of_calls_reads_state_once() {
     let dirs = Dirs::new("nocache");
     dirs.deliver(&ada(), 3);
     let store = dirs.open();
     let ids = ids(&store, &ada());
     let before = probe::counts();
-    for id in &ids {
-        store.open(&ada(), *id).unwrap();
+    for _ in 0..4 {
+        for id in &ids {
+            store.open(&ada(), *id).unwrap();
+        }
     }
-    assert_eq!(probe::counts().state_reads, before.state_reads + 3);
-    assert_eq!(probe::counts().listings, before.listings + 9);
+    let spent = probe::counts();
+    assert_eq!(spent.state_reads, before.state_reads, "read again");
+    assert_eq!(spent.state_checks - before.state_checks, 12);
+    assert_eq!(spent.state_saves, before.state_saves);
+    assert_eq!(spent.listings, before.listings + 36);
+}
+
+/// What is kept is only what the file still says: a change made to the file by another writer is seen, by
+/// whichever of the file's marks it moves.
+#[test]
+fn a_change_made_behind_the_kept_state_is_read() {
+    let dirs = Dirs::new("behind");
+    dirs.deliver(&ada(), 3);
+    let store = dirs.open();
+    let ids = ids(&store, &ada());
+    let file = dirs.base.join("state/example.org/ada/state");
+    let edit = |generation_up: bool, flags: &str| {
+        let text = fs::read_to_string(&file).unwrap();
+        let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        if generation_up {
+            let mut head: Vec<String> = lines[1].split(' ').map(str::to_owned).collect();
+            let generation: u64 = head[3].parse().unwrap();
+            head[3] = (generation + 1).to_string();
+            lines[1] = head.join(" ");
+        }
+        let at = lines.iter().position(|l| l.starts_with("m ")).unwrap();
+        let mut fields: Vec<String> = lines[at].split(' ').map(str::to_owned).collect();
+        fields[4] = flags.to_owned();
+        lines[at] = fields.join(" ");
+        fs::write(&file, lines.join("\n") + "\n").unwrap();
+    };
+    let first_flags =
+        |store: &DirMailStore| store.list(&ada(), &Folder::inbox()).unwrap().messages[0].flags;
+    assert_eq!(first_flags(&store), Flags::NONE);
+    let reads = probe::counts().state_reads;
+    // Nothing changed: not read.
+    assert_eq!(first_flags(&store), Flags::NONE);
+    assert_eq!(probe::counts().state_reads, reads);
+
+    // Same length, a generation more (another writer of this format).
+    edit(true, &Flags::SEEN.bits().to_string());
+    assert_eq!(first_flags(&store), Flags::SEEN);
+    assert_eq!(probe::counts().state_reads, reads + 1);
+
+    // The generation as it was, and a longer file: the length moves.
+    edit(false, &Flags::ALL.bits().to_string());
+    open_flag_check(&store, ids[0]);
+    assert_eq!(first_flags(&store), Flags::ALL);
+    assert_eq!(probe::counts().state_reads, reads + 2);
+
+    // And what this store saves is what it keeps: no read after its own change.
+    store
+        .update_flags(&ada(), ids[1], Flags::SEEN, Flags::NONE)
+        .unwrap();
+    assert_eq!(first_flags(&store), Flags::ALL);
+    assert_eq!(probe::counts().state_reads, reads + 2);
+}
+
+fn open_flag_check(store: &DirMailStore, id: MessageId) {
+    store.open(&ada(), id).unwrap();
+}
+
+#[test]
+fn a_state_file_taken_away_or_replaced_is_not_served_from_memory() {
+    let dirs = Dirs::new("replaced");
+    dirs.deliver(&ada(), 2);
+    let store = dirs.open();
+    let ids = ids(&store, &ada());
+    let file = dirs.base.join("state/example.org/ada/state");
+    fs::write(&file, "not a state\n").unwrap();
+    assert_eq!(
+        store.open(&ada(), ids[0]).err(),
+        Some(StoreError::CorruptState)
+    );
+    fs::remove_file(&file).unwrap();
+    // A state made anew has an epoch of its own: the old identifiers mean nothing in it.
+    assert_eq!(
+        store.open(&ada(), ids[0]).err(),
+        Some(StoreError::NoSuchMessage)
+    );
+}
+
+#[test]
+fn only_a_few_accounts_keep_state_without_a_held_maildrop() {
+    let dirs = Dirs::new("budget");
+    let store = dirs.open();
+    let accounts: Vec<Account> = (0..20)
+        .map(|n| Account::new(&format!("budget{n}"), "example.org").unwrap())
+        .collect();
+    for account in &accounts {
+        store.folders(account).unwrap();
+    }
+    let kept = || {
+        let table = store.0.accounts.lock().unwrap();
+        table
+            .slots
+            .values()
+            .filter(|slot| slot.lock().state.is_some())
+            .count()
+    };
+    assert_eq!(kept(), super::IDLE_KEPT);
+    assert_eq!(
+        store.0.idle_kept.load(std::sync::atomic::Ordering::SeqCst),
+        super::IDLE_KEPT
+    );
+    // A held maildrop is not one of them, and gives up what it had.
+    let lock = store.lock_maildrop(&accounts[19]).unwrap();
+    store.folders(&accounts[19]).unwrap();
+    assert!(kept() >= super::IDLE_KEPT);
+    let reads = probe::counts().state_reads;
+    store.folders(&accounts[19]).unwrap();
+    assert_eq!(probe::counts().state_reads, reads);
+    drop(lock);
+    // A place that was given back is taken again.
+    for _ in 0..2 {
+        for account in &accounts {
+            store.folders(account).unwrap();
+        }
+    }
+    assert!(kept() <= super::IDLE_KEPT + 1);
+    drop(store);
+}
+
+/// A batch asks for the state once and saves it once, whatever its size; one at a time saves for each.
+#[test]
+fn updating_many_flags_reads_and_saves_state_once() {
+    let dirs = Dirs::new("flags-many");
+    dirs.deliver(&ada(), 60);
+    let store = dirs.open();
+    let ids = ids(&store, &ada());
+    let unknown = MessageId {
+        epoch: 1,
+        sequence: 999,
+    };
+    let mut changes: Vec<_> = ids
+        .iter()
+        .map(|&id| (id, Flags::SEEN, Flags::NONE))
+        .collect();
+    changes.insert(5, (unknown, Flags::SEEN, Flags::NONE));
+    // Named twice: the second sees the first.
+    changes.push((ids[0], Flags::DELETED, Flags::SEEN));
+    let before = probe::counts();
+    let answers = store.update_flags_many(&ada(), &changes).unwrap();
+    let spent = probe::counts();
+    assert_eq!(spent.state_saves - before.state_saves, 1);
+    assert_eq!(spent.state_reads, before.state_reads);
+    assert!(
+        spent.syncs - before.syncs <= 4,
+        "{spent:?} after {before:?}"
+    );
+    assert_eq!(answers.len(), changes.len());
+    assert_eq!(answers[5], Err(StoreError::NoSuchMessage));
+    assert_eq!(answers[0], Ok(Flags::SEEN));
+    assert_eq!(answers[61], Ok(Flags::DELETED));
+    let listing = store.list(&ada(), &Folder::inbox()).unwrap();
+    assert_eq!(listing.messages[0].flags, Flags::DELETED);
+    assert!(listing.messages[1..].iter().all(|m| m.flags == Flags::SEEN));
+    // Nothing to change is nothing to save.
+    let before = probe::counts();
+    store.update_flags_many(&ada(), &changes[1..4]).unwrap();
+    assert_eq!(probe::counts().state_saves, before.state_saves);
+    assert_eq!(store.update_flags_many(&ada(), &[]).unwrap(), []);
+
+    // The control: one at a time is a save each.
+    let before = probe::counts();
+    for &id in &ids[..10] {
+        store
+            .update_flags(&ada(), id, Flags::FLAGGED, Flags::NONE)
+            .unwrap();
+    }
+    assert_eq!(probe::counts().state_saves - before.state_saves, 10);
+}
+
+/// A save that fails fails the whole batch, and what was changed in memory is not served afterwards.
+#[test]
+fn a_batch_that_cannot_be_saved_changes_nothing() {
+    let dirs = Dirs::new("flags-fail");
+    dirs.deliver(&ada(), 3);
+    let store = dirs.open();
+    let ids = ids(&store, &ada());
+    let changes: Vec<_> = ids
+        .iter()
+        .map(|&id| (id, Flags::SEEN, Flags::NONE))
+        .collect();
+    probe::fail_saves(true);
+    let failed = store.update_flags_many(&ada(), &changes);
+    probe::fail_saves(false);
+    assert!(failed.is_err());
+    let listing = store.list(&ada(), &Folder::inbox()).unwrap();
+    assert!(listing.messages.iter().all(|m| m.flags == Flags::NONE));
+}
+
+/// The default of the trait is the one-at-a-time answer.
+#[test]
+fn the_default_update_flags_many_calls_update_flags_for_each() {
+    use std::sync::Mutex;
+    struct Recording(Mutex<Vec<(u64, Flags, Flags)>>);
+    impl MailStore for Recording {
+        fn folders(&self, _: &Account) -> Result<Vec<Folder>, StoreError> {
+            Err(StoreError::Locked)
+        }
+        fn create_folder(&self, _: &Account, _: &Folder) -> Result<(), StoreError> {
+            Err(StoreError::Locked)
+        }
+        fn remove_folder(&self, _: &Account, _: &Folder) -> Result<(), StoreError> {
+            Err(StoreError::Locked)
+        }
+        fn list(&self, _: &Account, _: &Folder) -> Result<crate::Listing, StoreError> {
+            Err(StoreError::Locked)
+        }
+        fn open(
+            &self,
+            _: &Account,
+            _: MessageId,
+        ) -> Result<Box<dyn std::io::Read + Send>, StoreError> {
+            Err(StoreError::Locked)
+        }
+        fn update_flags(
+            &self,
+            _: &Account,
+            id: MessageId,
+            add: Flags,
+            remove: Flags,
+        ) -> Result<Flags, StoreError> {
+            self.0.lock().unwrap().push((id.sequence, add, remove));
+            if id.sequence == 2 {
+                Err(StoreError::NoSuchMessage)
+            } else {
+                Ok(add)
+            }
+        }
+        fn move_to(&self, _: &Account, _: MessageId, _: &Folder) -> Result<u32, StoreError> {
+            Err(StoreError::Locked)
+        }
+        fn remove(&self, _: &Account, _: MessageId) -> Result<(), StoreError> {
+            Err(StoreError::Locked)
+        }
+        fn lock_maildrop(&self, _: &Account) -> Result<Box<dyn Maildrop>, StoreError> {
+            Err(StoreError::Locked)
+        }
+    }
+    let id = |sequence| MessageId { epoch: 1, sequence };
+    let store = Recording(Mutex::new(Vec::new()));
+    let answers = store
+        .update_flags_many(
+            &ada(),
+            &[
+                (id(1), Flags::SEEN, Flags::NONE),
+                (id(2), Flags::SEEN, Flags::NONE),
+                (id(1), Flags::FLAGGED, Flags::SEEN),
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        answers,
+        [
+            Ok(Flags::SEEN),
+            Err(StoreError::NoSuchMessage),
+            Ok(Flags::FLAGGED)
+        ]
+    );
+    assert_eq!(store.0.lock().unwrap().len(), 3);
 }
 
 #[test]
@@ -168,10 +434,12 @@ fn an_account_whose_state_is_being_read_does_not_hold_up_another() {
     let dirs = Dirs::new("scope");
     let slow = Account::new("slow-reader", "example.org").unwrap();
     let quick = Account::new("quick-reader", "example.org").unwrap();
+    // Their state files exist, and a store that has not read them is where the gate is.
+    let first = dirs.open();
+    first.folders(&slow).unwrap();
+    first.folders(&quick).unwrap();
+    drop(first);
     let store = dirs.open();
-    // Their state files exist, so that reading them is where the gate is.
-    store.folders(&slow).unwrap();
-    store.folders(&quick).unwrap();
     let gate = probe::gate_reads_of("slow-reader");
 
     let blocked = {
@@ -205,8 +473,10 @@ fn an_account_whose_state_is_being_read_does_not_hold_up_another() {
 fn operations_on_one_account_follow_one_another() {
     let dirs = Dirs::new("serial");
     let account = Account::new("serial-reader", "example.org").unwrap();
+    let first = dirs.open();
+    first.folders(&account).unwrap();
+    drop(first);
     let store = dirs.open();
-    store.folders(&account).unwrap();
     let gate = probe::gate_reads_of("serial-reader");
     let first = {
         let (store, account) = (store.clone(), account.clone());
@@ -427,8 +697,30 @@ fn the_table_of_accounts_drops_entries_nobody_uses() {
         store.slot_for_test(&account);
     }
     let accounts = store.0.accounts.lock().unwrap();
-    assert!(accounts.len() <= super::PRUNE_ABOVE + 1);
-    assert!(accounts.contains_key(&held));
+    assert!(accounts.slots.len() <= super::PRUNE_ABOVE + 1);
+    assert!(accounts.slots.contains_key(&held));
+}
+
+/// A table whose entries are all in use is not searched on every call.
+#[test]
+fn a_table_of_busy_accounts_is_searched_now_and_then() {
+    let dirs = Dirs::new("prune-cost");
+    let store = dirs.open();
+    let mut locks = Vec::new();
+    for n in 0..1000 {
+        let account = Account::new(&format!("busy{n}"), "example.org").unwrap();
+        locks.push(store.slot_for_test(&account));
+    }
+    let after_fill = store.0.accounts.lock().unwrap().prunes;
+    for _ in 0..2000 {
+        let account = Account::new("busy1", "example.org").unwrap();
+        store.slot_for_test(&account);
+    }
+    let table = store.0.accounts.lock().unwrap();
+    assert_eq!(table.slots.len(), 1000);
+    assert_eq!(table.prunes, after_fill, "searched on each call");
+    // Filling it from empty took a handful of searches, not one for each entry above the bound.
+    assert!(after_fill <= 6, "{after_fill}");
 }
 
 impl DirMailStore {
