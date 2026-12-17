@@ -3,9 +3,10 @@
 mod common;
 
 use std::fs;
+use std::path::PathBuf;
 
 use common::{Scratch, ada, content, inbox, link_directory, name, snapshot};
-use mxkit_host::{Account, DirMailStore, Flags, Folder, MailStore, StoreError};
+use mxkit_host::{Account, DirMailStore, Flags, Folder, MailStore, MessageId, StoreError};
 
 fn work() -> Folder {
     Folder::new("Work").unwrap()
@@ -471,6 +472,79 @@ fn a_locked_maildrop_loses_no_message_to_others() {
     drop(lock);
     store.remove(&ada(), ids[1]).unwrap();
     drop(store.lock_maildrop(&ada()).unwrap());
+}
+
+/// Makes the removal of the messages `names` fail with a real error, for as long as the result lives.
+/// `None` where this cannot be done here (Unix as a user who may write anywhere).
+#[cfg(windows)]
+fn block_removal(paths: &[PathBuf]) -> Option<Vec<fs::File>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // Open with sharing that excludes deletion.
+    Some(
+        paths
+            .iter()
+            .map(|p| {
+                fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(1)
+                    .open(p)
+                    .unwrap()
+            })
+            .collect(),
+    )
+}
+
+#[cfg(unix)]
+fn block_removal(paths: &[PathBuf]) -> Option<Vec<PermissionsGuard>> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = paths[0].parent().unwrap().to_owned();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let guard = PermissionsGuard(dir.clone());
+    // A user who may write in a directory without the permission bit (root) cannot make this fail.
+    if fs::File::create(dir.join("probe")).is_ok() {
+        let _ = fs::remove_file(dir.join("probe"));
+        return None;
+    }
+    Some(vec![guard])
+}
+
+#[cfg(unix)]
+struct PermissionsGuard(PathBuf);
+
+#[cfg(unix)]
+impl Drop for PermissionsGuard {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+    }
+}
+
+/// A real failure outranks "no such message", in whatever order the identifiers come and whichever the
+/// implementation meets first.
+#[test]
+fn removing_many_reports_a_real_error_before_a_missing_message() {
+    let scratch = Scratch::new();
+    let stuck = scratch.deliver(1000, "stuck");
+    scratch.deliver(2000, "also stuck");
+    let store = scratch.open();
+    let ids: Vec<_> = inbox(&store).messages.iter().map(|m| m.id).collect();
+    let unknown: MessageId = "0000000000000001-63".parse().unwrap();
+    let mut lock = store.lock_maildrop(&ada()).unwrap();
+    let Some(_blocked) = block_removal(&[stuck.clone()]) else {
+        return;
+    };
+    for order in [
+        vec![unknown, ids[0], ids[1]],
+        vec![ids[0], unknown, ids[1]],
+        vec![ids[0], ids[1], unknown],
+    ] {
+        let failed = lock.remove_many(&order).unwrap_err();
+        assert_ne!(failed, StoreError::NoSuchMessage, "{order:?}");
+        assert!(matches!(failed, StoreError::Io(_)), "{failed:?}");
+    }
+    // Nothing that was blocked is gone, and only missing messages left: that alone is what is reported.
+    assert!(stuck.exists());
+    assert_eq!(lock.remove_many(&[unknown]), Err(StoreError::NoSuchMessage));
 }
 
 #[test]

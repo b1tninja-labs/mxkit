@@ -369,6 +369,39 @@ fn the_default_remove_many_removes_one_by_one() {
     assert_eq!(drop_.0, [id(1), id(2), id(3)]);
 }
 
+/// The default too: whichever order, a real error is what comes back, and "no such message" only alone.
+#[test]
+fn the_default_remove_many_ranks_a_real_error_above_a_missing_message() {
+    struct Mixed;
+    impl Maildrop for Mixed {
+        fn remove(&mut self, id: MessageId) -> Result<(), StoreError> {
+            match id.sequence {
+                1 => Ok(()),
+                2 | 4 => Err(StoreError::NoSuchMessage),
+                3 => Err(StoreError::Locked),
+                _ => Err(StoreError::Io(std::io::ErrorKind::Other)),
+            }
+        }
+    }
+    let id = |sequence| MessageId { epoch: 1, sequence };
+    let mut drop_ = Mixed;
+    for order in [&[2, 3, 1][..], &[3, 2, 1], &[2, 4, 3, 5], &[5, 2, 3]] {
+        let ids: Vec<_> = order.iter().copied().map(id).collect();
+        let first_real = order.iter().copied().find(|n| *n == 3 || *n == 5).unwrap();
+        let expected = if first_real == 3 {
+            StoreError::Locked
+        } else {
+            StoreError::Io(std::io::ErrorKind::Other)
+        };
+        assert_eq!(drop_.remove_many(&ids), Err(expected), "{order:?}");
+    }
+    assert_eq!(
+        drop_.remove_many(&[id(2), id(1), id(4)]),
+        Err(StoreError::NoSuchMessage)
+    );
+    assert_eq!(drop_.remove_many(&[id(1)]), Ok(()));
+}
+
 #[test]
 fn an_account_in_a_domain_called_lock_has_a_directory_of_its_own() {
     let dirs = Dirs::new("lockdomain");

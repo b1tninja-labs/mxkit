@@ -321,29 +321,38 @@ pub trait Maildrop: Send {
     ///
     /// Every identifier is tried, and one that fails does not stop the rest. A message that is gone is not
     /// back, and one that stays is still listed with the identifier it had: no identifier is ever given to
-    /// another message. The first failure is returned once every identifier has been tried, so that a caller
-    /// knows that something was left, and a retry with the same list removes what remains. An identifier named
-    /// twice is removed once. [`StoreError::NoSuchMessage`] is returned for an identifier the inbox does not
-    /// have, as [`remove`](Self::remove) does.
+    /// another message. Once every identifier has been tried a failure is returned, so that a caller knows
+    /// that something was left, and a retry with the same list removes what remains. Which one: the first, in
+    /// the order of `ids`, that is not [`StoreError::NoSuchMessage`]; only when every failure is that one,
+    /// [`StoreError::NoSuchMessage`] (an identifier the inbox does not have, as [`remove`](Self::remove)
+    /// answers). A real error is never hidden behind a missing message, whatever the order. An identifier named
+    /// twice is removed once.
     ///
     /// The default calls [`remove`](Self::remove) for each identifier.
     ///
     /// # Errors
     ///
-    /// The first [`StoreError`] of an identifier that could not be removed.
+    /// As above.
     fn remove_many(&mut self, ids: &[MessageId]) -> Result<(), StoreError> {
-        let mut first = Ok(());
+        let mut first = None;
+        let mut missing = false;
         let mut seen = std::collections::HashSet::new();
         for id in ids {
             if !seen.insert(*id) {
                 continue;
             }
-            if let Err(e) = self.remove(*id) {
-                if first.is_ok() {
-                    first = Err(e);
+            match self.remove(*id) {
+                Ok(()) => {}
+                Err(StoreError::NoSuchMessage) => missing = true,
+                Err(e) => {
+                    first.get_or_insert(e);
                 }
             }
         }
-        first
+        match first {
+            Some(e) => Err(e),
+            None if missing => Err(StoreError::NoSuchMessage),
+            None => Ok(()),
+        }
     }
 }

@@ -258,7 +258,9 @@ impl Inner {
     }
 
     /// Delete messages of the inbox, for one who holds the lock (`holder`) or one who does not, and take them
-    /// out of the state in one step. Every identifier is tried; the first failure is returned at the end.
+    /// out of the state in one step. Every identifier is tried. At the end the first failure that is not
+    /// [`StoreError::NoSuchMessage`] is returned, in the order of `ids`; if there is none and some identifier was
+    /// missing, [`StoreError::NoSuchMessage`]; else `Ok`. A real error is never hidden by a missing message.
     ///
     /// The files go first and are made durable, and the state is saved after. A crash between leaves records of
     /// files that are gone, which the next scan drops; the other order would bring a deleted message back as
@@ -269,10 +271,15 @@ impl Inner {
         ids: &[MessageId],
         holder: bool,
     ) -> Result<(), StoreError> {
-        let first = self.with_state(account, false, |cx| {
+        let (first, missing) = self.with_state(account, false, |cx| {
             let mut first = None;
+            let mut missing = false;
             let mut note = |error: StoreError| {
-                first.get_or_insert(error);
+                if error == StoreError::NoSuchMessage {
+                    missing = true;
+                } else {
+                    first.get_or_insert(error);
+                }
             };
             let inbox = cx.state.inbox_validity();
             let index: HashMap<MessageId, usize> = cx
@@ -302,7 +309,8 @@ impl Inner {
                 }
             }
             if doomed.is_empty() {
-                return Ok((first, false));
+                drop(note);
+                return Ok(((first, missing), false));
             }
             let names: Vec<&str> = doomed
                 .iter()
@@ -321,10 +329,15 @@ impl Inner {
                     Err(e) => note(e),
                 }
             }
+            drop(note);
             let changed = cx.state.retain(|record| !gone.contains(&record.sequence));
-            Ok((first, changed))
+            Ok(((first, missing), changed))
         })?;
-        first.map_or(Ok(()), Err)
+        match first {
+            Some(error) => Err(error),
+            None if missing => Err(StoreError::NoSuchMessage),
+            None => Ok(()),
+        }
     }
 }
 
