@@ -102,7 +102,9 @@ struct Cx<'a> {
 /// given twice. The system releases the directory when the process ends, however it ends: Windows by closing
 /// a file opened with no sharing, and elsewhere, when built with Rust 1.89 or later, by dropping an advisory
 /// lock on the file `~lock`. That file is never trusted for existing, and is not removed. Built with an older
-/// compiler on Unix the file's existence is the lock, and a crash leaves it for the operator to remove.
+/// compiler on Unix the existence of another file, `~lock.create`, is the lock, and a crash leaves it for the
+/// operator to remove; [`STATE_LOCK_RELEASED_BY_KERNEL`](crate::STATE_LOCK_RELEASED_BY_KERNEL) says which build
+/// this is. Builds of the two kinds do not protect one directory from each other.
 ///
 /// Operations on different accounts do not wait for each other, and none holds a lock shared by all of them
 /// across a read or write of the disk. While a session holds the maildrop of an account the account's state is

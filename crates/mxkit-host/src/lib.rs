@@ -21,3 +21,13 @@ pub use identity::{Identity, Mechanisms, ScramLookup, Verdict};
 pub use mxkit_sasl::{ScramCredentials, ScramHash};
 pub use store::{Flags, Folder, Listing, MailStore, Maildrop, Message, MessageId, StoreError};
 pub use users::{MAX_USERS_FILE, UsersError, UsersFile};
+
+/// Whether the lock that keeps one process in a state directory is given up by the system when the process
+/// ends, however it ends. Servers should log it at start.
+///
+/// `true` on Windows, and on Unix built with Rust 1.89 or later (an advisory lock, `File::try_lock`). `false` on
+/// Unix built with an older compiler: there the lock is the existence of a file in the state directory, and a
+/// crash or a kill leaves it for the operator to remove before the next start. The build says so as a cargo
+/// warning when that is so, and `tests/lock_mode.rs` fails where the compiler could have given the lock and
+/// the build did not.
+pub const STATE_LOCK_RELEASED_BY_KERNEL: bool = cfg!(any(windows, std_file_lock));

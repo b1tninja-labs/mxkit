@@ -409,7 +409,10 @@ fn an_account_in_a_domain_called_lock_has_a_directory_of_its_own() {
     dirs.deliver(&account, 2);
     let store = dirs.open();
     assert_eq!(ids(&store, &account).len(), 2);
-    assert!(dirs.base.join("state/~lock").is_file());
+    // Whichever of the two lock files this build uses, it is a file beside the domains, not one of them.
+    assert!(
+        dirs.base.join("state/~lock").is_file() || dirs.base.join("state/~lock.create").is_file()
+    );
     assert!(dirs.base.join("state/lock/ada/state").is_file());
 }
 

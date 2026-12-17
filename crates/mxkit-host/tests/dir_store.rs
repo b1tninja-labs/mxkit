@@ -477,6 +477,7 @@ fn a_locked_maildrop_loses_no_message_to_others() {
 /// Makes the removal of the messages `names` fail with a real error, for as long as the result lives.
 /// `None` where this cannot be done here (Unix as a user who may write anywhere).
 #[cfg(windows)]
+#[allow(clippy::unnecessary_wraps)]
 fn block_removal(paths: &[PathBuf]) -> Option<Vec<fs::File>> {
     use std::os::windows::fs::OpenOptionsExt;
     // Open with sharing that excludes deletion.
@@ -530,7 +531,7 @@ fn removing_many_reports_a_real_error_before_a_missing_message() {
     let ids: Vec<_> = inbox(&store).messages.iter().map(|m| m.id).collect();
     let unknown: MessageId = "0000000000000001-63".parse().unwrap();
     let mut lock = store.lock_maildrop(&ada()).unwrap();
-    let Some(_blocked) = block_removal(&[stuck.clone()]) else {
+    let Some(_blocked) = block_removal(std::slice::from_ref(&stuck)) else {
         return;
     };
     for order in [
@@ -816,6 +817,74 @@ fn a_lock_file_left_behind_does_not_block_and_is_not_removed_by_a_drop() {
     ));
     drop(second);
     scratch.open();
+}
+
+/// The file of the build without a kernel lock has a name of its own, so neither build reads the other's.
+#[test]
+#[cfg(all(unix, std_file_lock))]
+fn a_leftover_of_the_build_without_the_kernel_lock_does_not_block_this_one() {
+    let scratch = Scratch::new();
+    drop(scratch.open());
+    for left in [
+        "",
+        "12345 -\n",
+        "garbage",
+        // A process number that exists (this one) with a start time it never had.
+        &format!("{} 1\n", std::process::id()),
+    ] {
+        fs::write(scratch.state.join("~lock.create"), left).unwrap();
+        drop(scratch.open());
+        // And it is not removed by this build.
+        assert!(scratch.state.join("~lock.create").is_file());
+    }
+}
+
+/// An existence lock that is proved held, by a process that is running, is honoured: two builds do not both own
+/// one directory. Linux only, the one system whose start times are read.
+#[test]
+#[cfg(all(target_os = "linux", std_file_lock))]
+fn a_running_holder_of_the_older_lock_file_is_refused() {
+    let scratch = Scratch::new();
+    drop(scratch.open());
+    let stat = fs::read_to_string("/proc/self/stat").unwrap();
+    let start = stat[stat.rfind(')').unwrap() + 1..]
+        .split_whitespace()
+        .nth(19)
+        .unwrap()
+        .to_owned();
+    let file = scratch.state.join("~lock.create");
+    fs::write(&file, format!("{} {start}\n", std::process::id())).unwrap();
+    assert!(matches!(
+        DirMailStore::open(&scratch.root, &scratch.state),
+        Err(StoreError::StateInUse)
+    ));
+    // A refusal frees the kernel lock it took, and leaves the file.
+    assert!(file.is_file());
+    fs::remove_file(&file).unwrap();
+    drop(scratch.open());
+}
+
+/// The build without the kernel lock: a `~lock` left by any other build is not its lock.
+#[test]
+#[cfg(all(unix, not(std_file_lock)))]
+fn a_kernel_lock_file_does_not_block_the_build_without_one() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(&scratch.state).unwrap();
+    fs::write(
+        scratch.state.join("~lock"),
+        "left by a build with the kernel lock",
+    )
+    .unwrap();
+    let store = scratch.open();
+    // Its own file is the lock, and goes with the store.
+    assert!(matches!(
+        DirMailStore::open(&scratch.root, &scratch.state),
+        Err(StoreError::StateInUse)
+    ));
+    assert!(scratch.state.join("~lock.create").is_file());
+    drop(store);
+    assert!(!scratch.state.join("~lock.create").exists());
+    assert!(scratch.state.join("~lock").is_file());
 }
 
 /// The first store dropping after a second one failed to open leaves the next one able to.

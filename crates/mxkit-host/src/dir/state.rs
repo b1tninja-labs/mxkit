@@ -389,21 +389,79 @@ fn private_file_options() -> OpenOptions {
 /// The name of the lock file in the state directory. No address can spell it: `~` is outside what an account's
 /// parts may hold, so no account's directory can be this entry. (Until this name, the file was `lock`, which an
 /// account in a domain of that name collided with.)
+///
+/// It means one thing only: the file a kernel lock is taken on. Its existence says nothing.
 const LOCK_NAME: &str = "~lock";
 
-/// What keeps a second store out of a state directory, until the process ends, however it ends.
+/// The file of a build without a kernel lock, whose existence is the lock. It is not [`LOCK_NAME`] on purpose:
+/// a file of one meaning must never be read as the other. A leftover `~lock` (every kernel-lock build leaves one)
+/// cannot block a build that trusts existence, and a leftover of this one cannot block a kernel-lock build for
+/// good, since that build only honours it while it is proved to be held (see [`proof_is_live`]).
+#[cfg(unix)]
+const EXISTENCE_LOCK_NAME: &str = "~lock.create";
+
+/// What a process that holds [`EXISTENCE_LOCK_NAME`] writes into it: its process number and, where the system
+/// tells (Linux, `/proc`), the time that process started, which together name one process for ever.
+/// `-` where there is no start time to give.
+#[cfg(unix)]
+#[allow(dead_code)] // Written by the build without a kernel lock; tested in every build.
+fn proof_of_holding() -> String {
+    let pid = std::process::id();
+    let start = start_time(pid).map_or_else(|| "-".to_owned(), |t| t.to_string());
+    format!("{pid} {start}\n")
+}
+
+/// Whether the text of a file [`EXISTENCE_LOCK_NAME`] shows a process that is running now. Only where it can be
+/// proved: a process number reused by another program has another start time, and a file with no start time,
+/// or on a system that does not tell, proves nothing. A file that proves nothing is not a lock: otherwise one
+/// left by a crash would block for good.
+#[cfg(unix)]
+#[allow(dead_code)] // Used by the build with a kernel lock; tested in every build.
+fn proof_is_live(text: &str) -> bool {
+    let mut parts = text.split_whitespace();
+    let (Some(pid), Some(start), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let (Ok(pid), Ok(start)) = (pid.parse::<u32>(), start.parse::<u64>()) else {
+        return false;
+    };
+    start_time(pid) == Some(start)
+}
+
+/// The time process `pid` started, in the unit of `/proc/<pid>/stat` field 22, on Linux.
+#[cfg(target_os = "linux")]
+fn start_time(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The name of the program is in parentheses and may hold anything, spaces and parentheses too.
+    let after = &stat[stat.rfind(')')? + 1..];
+    // Fields from the 3rd on; the 22nd is the 20th of these.
+    after.split_whitespace().nth(19)?.parse().ok()
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn start_time(_pid: u32) -> Option<u64> {
+    None
+}
+
+/// What keeps a second store out of a state directory.
 ///
-/// The kernel's own "gone with the process" is what holds it, and the file [`LOCK_NAME`] is only where it is
-/// held: its existence, and what it holds, never decide anything, so a file left by a crash, a kill or a power
-/// cut does not block the next start, and no process removes one that another process may be using.
+/// Where the kernel does it, the kernel's own "gone with the process" is what holds it, and the file
+/// [`LOCK_NAME`] is only where it is held: its existence, and what it holds, never decide anything, so a file
+/// left by a crash, a kill or a power cut does not block the next start, and no process removes one that another
+/// process may be using.
 ///
 /// - Windows opens the file with no sharing, which the system gives up when the process ends.
 /// - Elsewhere a compiler whose `std` has `File::try_lock` (Rust 1.89 and later; the minimum Rust version of
 ///   this workspace is lower, so `build.rs` decides) takes an advisory lock on it, which the kernel drops with
 ///   the process. Advisory locks bind those that ask, and every `DirMailStore` does; they may not hold over
 ///   some network file systems, where the state directory should not be.
-/// - Built with an older compiler on Unix there is only the file's existence, which a crash leaves behind for
-///   the operator to remove.
+/// - Built with an older compiler on Unix there is only the existence of [`EXISTENCE_LOCK_NAME`], which a crash
+///   leaves behind for the operator to remove.
+///
+/// **Two builds over one directory** are not kept apart by the older one: it cannot see a kernel lock, and the
+/// two files are not the same file. The newer one (Linux) refuses a directory whose existence-lock file shows a
+/// process that is running, and ignores any other. `mxkit_host::STATE_LOCK_RELEASED_BY_KERNEL` says which a
+/// build is.
 struct DirectoryLock {
     #[cfg(any(windows, std_file_lock))]
     _file: File,
@@ -436,21 +494,32 @@ impl DirectoryLock {
             .truncate(false)
             .open(root.join(LOCK_NAME))?;
         match file.try_lock() {
-            Ok(()) => Ok(Self { _file: file }),
-            Err(TryLockError::WouldBlock) => Err(StoreError::StateInUse),
-            Err(TryLockError::Error(e)) => Err(e.into()),
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err(StoreError::StateInUse),
+            Err(TryLockError::Error(e)) => return Err(e.into()),
         }
+        // A build without the kernel lock that is running now holds the directory by another file.
+        if let Ok(left) = read_bounded(&root.join(EXISTENCE_LOCK_NAME), 64) {
+            if std::str::from_utf8(&left).is_ok_and(proof_is_live) {
+                return Err(StoreError::StateInUse);
+            }
+        }
+        Ok(Self { _file: file })
     }
 
     #[cfg(all(unix, not(std_file_lock)))]
     fn take(root: &Path) -> Result<Self, StoreError> {
-        let path = root.join(LOCK_NAME);
+        let path = root.join(EXISTENCE_LOCK_NAME);
         match private_file_options()
             .write(true)
             .create_new(true)
             .open(&path)
         {
-            Ok(_) => Ok(Self { path }),
+            Ok(mut file) => {
+                // Without it the file only says that someone holds the directory, which is all it ever did.
+                let _ = file.write_all(proof_of_holding().as_bytes());
+                Ok(Self { path })
+            }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(StoreError::StateInUse),
             Err(e) => Err(e.into()),
         }
@@ -476,5 +545,34 @@ mod tests {
         assert_eq!(read_bounded(&path, 5).unwrap(), b"12345");
         assert_eq!(read_bounded(&path, 4), Err(StoreError::CorruptState));
         fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_proof_of_holding_is_live_only_when_it_names_a_running_process() {
+        let own = proof_of_holding();
+        assert!(own.ends_with('\n'));
+        // Where the system tells a start time, the process that wrote it is proved to be there.
+        #[cfg(target_os = "linux")]
+        assert!(proof_is_live(&own), "{own:?}");
+        #[cfg(not(target_os = "linux"))]
+        assert!(!proof_is_live(&own));
+
+        let pid = std::process::id();
+        for not_proof in [
+            "".to_owned(),
+            "garbage".to_owned(),
+            format!("{pid} -"),
+            format!("{pid}"),
+            format!("{pid} 1 2"),
+            format!("{pid} 18446744073709551615"),
+            // A number reused by another program has another start time.
+            format!("{pid} 0"),
+            // No process has this number.
+            "4294967295 5".to_owned(),
+            "-1 5".to_owned(),
+        ] {
+            assert!(!proof_is_live(&not_proof), "{not_proof:?}");
+        }
     }
 }

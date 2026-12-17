@@ -167,8 +167,17 @@ What building it changed in the proposal:
   1.85 (there is one from 1.89, `File::try_lock`). Windows releases the lock with the process. `build.rs` asks `rustc`
   for its version and, from 1.89, Unix takes an advisory lock on the file `~lock` that the kernel drops with the
   process, so a kill or a crash leaves nothing to remove; the file is never trusted for existing. Built with an older
-  compiler on Unix, a crash leaves the file for the operator to remove. `~` is outside what an address can spell, so
-  no account collides with it.
+  compiler on Unix, the lock is the existence of another file, `~lock.create`, which a crash leaves for the operator
+  to remove; the two names are different so that a leftover `~lock` (every kernel-lock build leaves one) never blocks
+  an older build, and a leftover `~lock.create` never blocks a newer one for good. `~` is outside what an address can
+  spell, so no account collides with either.
+  The older build cannot see a kernel lock, so **two builds over one directory are not kept apart by it**. The newer
+  one refuses a directory whose `~lock.create` names a running process, proved on Linux by process number and start
+  time (`/proc`), and ignores any other file: a stale one must not become permanent, and where a start time is not
+  available (other Unix) nothing is proved. Do not run builds with and without the kernel lock over one directory.
+  `mxkit_host::STATE_LOCK_RELEASED_BY_KERNEL` says which a build is: servers should log it at start. A build without
+  the lock on Unix warns when it is compiled, and `tests/lock_mode.rs` fails where the compiler had `try_lock` and
+  the build chose otherwise.
 - **A batch removal and a kept state.** `Maildrop::remove_many` removes a list of messages with one write of the
   state and one sync of the mailbox directory: the files go first, then the state is saved, so a crash leaves records
   of files that are gone (a scan drops them) and never a deleted message that comes back, and no counter goes down.
