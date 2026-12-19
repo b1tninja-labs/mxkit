@@ -136,6 +136,14 @@ pub trait MailStore: Send + Sync {
     fn update_flags(&self, account: &Account, id: MessageId, add: Flags, remove: Flags) -> Result<Flags, StoreError>;
     fn move_to(&self, account: &Account, id: MessageId, folder: &Folder) -> Result<u32, StoreError>;
     fn remove(&self, account: &Account, id: MessageId) -> Result<(), StoreError>;
+    // Each of these has a default that answers StoreError::NotSupported, so that another store, and
+    // pop3kit, keep building.
+    fn rename_folder(&self, account: &Account, from: &Folder, to: &Folder) -> Result<(), StoreError>;
+    fn copy_to(&self, account: &Account, id: MessageId, folder: &Folder) -> Result<MessageId, StoreError>;
+    fn append(&self, account: &Account, folder: &Folder, flags: Flags, data: &mut dyn Read, max: usize)
+        -> Result<MessageId, StoreError>;
+    fn expunge(&self, account: &Account, folder: &Folder, only: Option<&[MessageId]>)
+        -> Result<Vec<MessageId>, StoreError>;
     fn lock_maildrop(&self, account: &Account) -> Result<Box<dyn Maildrop>, StoreError>;
 }
 ```
@@ -157,7 +165,7 @@ deleting, so an implementation over it keeps flags, folders and identifiers in a
 
 What building it changed in the proposal:
 
-- **Folders have to be made and removed**, or `move_to` has nowhere to go. There is no rename yet.
+- **Folders have to be made and removed**, or `move_to` has nowhere to go, and renamed (below).
 - **A flag change is one step** (`add`, `remove`). Setting the whole set would let two sessions undo each other.
 - **The maildrop lock is in the trait.** While it is held no one else removes a message of the inbox or moves it out.
 - **A listing is bounded** and says `more` when it left messages out. It keeps the oldest, so that a flood of mail
@@ -193,16 +201,53 @@ What building it changed in the proposal:
   `MailStore::update_flags_many` changes the flags of many messages with one look and one save; the default
   calls `update_flags` for each. The delivery directories are looked at on every call without a held maildrop,
   since another program writes there.
+- **Folder rename, and UIDVALIDITY.** `rename_folder` changes the name and nothing else: messages, UIDs, flags,
+  UIDVALIDITY and the UID counter stay, in one save of the state file, so a crash leaves the old name or the new.
+  The inbox cannot be renamed and nothing can be renamed to it; a target that exists, `from` itself included, is
+  `FolderExists`. UIDVALIDITY is not derived from a name. Each folder takes one when it is made: the time in
+  seconds, raised past the last one the account gave (`last_validity` in the state, kept across removals), so no two
+  folders of an account have ever had the same one, whatever they were called. That is what makes both halves of
+  RFC 9051 section 6.3.6 hold: the renamed folder is the same folder with the same validity, and a folder made
+  later under the old name is a new incarnation with a validity above every earlier one, so the old name's UIDs
+  mean nothing in it. **Names are flat**: `/` or any delimiter is an ordinary character, and renaming `a` does not
+  rename `a/b`. RFC 9051 section 6.3.6 wants inferior names renamed with their superior; a server that
+  advertises a hierarchy has to do that itself, step by step (each step is crash-safe, the set is not atomic), or
+  say its namespace is flat, which the protocol allows.
+- **`append` and `copy_to` write in the delivery store.** This is the one place the crate makes anything there, and
+  the one exception to `docs/store.md`'s "do not create": `list` finds messages in `<account>/new` and nowhere else,
+  and the state directory is not a store of message content. The file is written aside as
+  `new/~append.<pid>.<n>.tmp` (not in `tmp`, which is the writer's; no reader takes a name with `~` for a message),
+  made durable, and renamed to `<seconds>.<nanoseconds>.<pid>.<counter>`, a name the store's own validator accepts,
+  with the pid of this process so that it is never a name the SMTP writer makes. A file with a message name is
+  therefore always whole. The account's directories are made if the account has had no mail (`new` only, with the
+  writer's modes; `tmp` is the writer's to make). The state is saved before the rename, not after: a crash between
+  leaves a record of a file that is not there, which the next scan drops, and the UID is used; the other order
+  would leave a message that the next scan gives to the inbox with a new UID, in the wrong folder and again when
+  the client retries. A crash before the save leaves a `~append.*` file that every reader ignores and the next
+  write under that name replaces. Neither ever shows a partial message or repeats a UID. Folders are state, not
+  directories: a message appended to `Drafts` is a file of `new`, and any other reader of the delivery store sees it
+  as delivered mail. `copy_to` keeps the flags and, by taking the time fields of the original's name, the arrival;
+  the copy is a file of its own. `append` reads its data with no lock held (a slow peer holds up no other session of
+  the account), at most `max` octets and one more to see that there is no further one, and refuses a NUL octet
+  (`InvalidMessage`): IMAP's plain literal cannot carry one (RFC 9051 section 9, `CHAR8`), the delivery store's
+  writer may keep one under `binarymime`, and what the IMAP side cannot send back should not be kept. `copy_to`
+  copies a file under the account's lock, so a very large one holds the account's other calls for the copy. Both
+  count against `max_messages` of the account (`TooManyMessages`), after a scan has dropped records of messages that
+  have gone. A multi-message COPY is one call each; RFC 9051 section 6.4.7 wants it all or nothing, which a caller
+  gets by removing what it copied when a later copy fails.
+- **Conditional expunge.** `MailStore::expunge` and `Maildrop::expunge` remove the `\Deleted` messages of a folder
+  (or the ones among `only`), reading the flags in the same step under the account's lock that `update_flags` and
+  `update_flags_many` take. A caller that listed, chose and then removed, as `remove_many` asks, can remove a
+  message whose `\Deleted` another session cleared in between; this cannot. One state save, one directory sync,
+  files first and state after, as for `remove_many`. The holder of the maildrop may name any folder; others get
+  `Locked` for the inbox while it is held.
 - **Restoring the state directory from a backup** takes the counters back, and identifiers given out since are given
   again. The store cannot see that.
 
 Still missing from the trait, and needed before an IMAP server or a webmail that writes mail:
 
-- **Appending and copying** (IMAP `APPEND` and `COPY`, drafts, sent mail). A reader may not create anything in the
-  delivery store, so such messages need a home in the state directory, and `DirMailStore` then has two kinds of
-  message.
 - **Keywords**, beyond the five system flags.
-- **Folder rename, hierarchy and subscriptions.** A folder name is opaque; an IMAP server also has to refuse or
+- **Folder hierarchy and subscriptions.** A folder name is opaque; an IMAP server also has to refuse or
   normalise names that are not Net-Unicode (RFC 9051 section 5.1).
 - **Notice of change.** A caller lists again.
 - **Cost.** A listing scans the mailbox directory, and a call without a held maildrop looks at the delivery
