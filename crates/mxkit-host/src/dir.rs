@@ -472,6 +472,29 @@ impl MailStore for DirMailStore {
         })
     }
 
+    fn rename_folder(
+        &self,
+        account: &Account,
+        from: &Folder,
+        to: &Folder,
+    ) -> Result<(), StoreError> {
+        if *from == Folder::inbox() {
+            return Err(StoreError::InvalidFolder);
+        }
+        self.0.with_state(account, |cx| {
+            let at = cx.state.folder(from)?;
+            // The inbox, and `from` itself, are folders that exist.
+            if cx.state.folder(to).is_ok() {
+                return Err(StoreError::FolderExists);
+            }
+            // Only the name changes. Messages name their folder by its validity, which stays, and so does the
+            // UID counter: the folder is the same one. The state file is replaced in one step, so a crash
+            // leaves the old name or the new, never both or neither.
+            cx.state.folders[at].name = to.clone();
+            Ok(((), true))
+        })
+    }
+
     fn list(&self, account: &Account, folder: &Folder) -> Result<Listing, StoreError> {
         // The delivery store is scanned each time; the state is read again only if its file changed.
         self.0.with_state(account, |cx| {

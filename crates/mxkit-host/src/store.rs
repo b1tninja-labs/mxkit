@@ -36,6 +36,9 @@ pub enum StoreError {
     CorruptState,
     /// An identifier space is used up.
     Exhausted,
+    /// The store does not do this. The default of every method added after the first release of the traits
+    /// answers so, which is right for a store that cannot, and never a silent success.
+    NotSupported,
     /// The file system refused.
     Io(io::ErrorKind),
 }
@@ -55,6 +58,7 @@ impl fmt::Display for StoreError {
             Self::NotADirectory => "the state directory has something else where a directory goes",
             Self::CorruptState => "the mail state file cannot be read",
             Self::Exhausted => "no identifiers are left",
+            Self::NotSupported => "the store does not do this",
             Self::Io(kind) => return write!(f, "the mail store failed: {kind}"),
         })
     }
@@ -318,6 +322,36 @@ pub trait MailStore: Send + Sync {
     ///
     /// [`StoreError::Locked`] for a message of a locked inbox, or another [`StoreError`].
     fn remove(&self, account: &Account, id: MessageId) -> Result<(), StoreError>;
+
+    /// Change the name of a folder. Its messages stay in it with the UIDs they had, and its UIDVALIDITY is
+    /// the same: a client that knew the folder under the old name still finds every UID meaning the same
+    /// message. A folder made later under the old name is a new one, with a UIDVALIDITY no folder of the
+    /// account has had (RFC 9051 section 6.3.6: the identifiers of the former incarnation are not reused
+    /// unless the validity differs).
+    ///
+    /// Folder names are flat: the store gives no meaning to any character of a name, a hierarchy delimiter
+    /// included. Only the named folder is renamed; a folder whose name merely starts with `from` and a
+    /// delimiter is another folder and stays. A server that offers a hierarchy has to rename those one by one
+    /// itself, each a step of its own, or say that its namespace is flat.
+    ///
+    /// The inbox cannot be renamed, and nothing can be renamed to it.
+    ///
+    /// The default answers [`StoreError::NotSupported`].
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::InvalidFolder`] for the inbox as `from`, [`StoreError::NoSuchFolder`] when `from` does
+    /// not exist, [`StoreError::FolderExists`] when `to` does (the inbox, and `from` itself, included),
+    /// [`StoreError::NotSupported`], or another [`StoreError`].
+    fn rename_folder(
+        &self,
+        account: &Account,
+        from: &Folder,
+        to: &Folder,
+    ) -> Result<(), StoreError> {
+        let _ = (account, from, to);
+        Err(StoreError::NotSupported)
+    }
 
     /// Take the exclusive-access lock a POP3 session holds on the maildrop (RFC 1939 section 4), which is the
     /// inbox. While it is held no one else can remove a message of the inbox or move it out. New mail still

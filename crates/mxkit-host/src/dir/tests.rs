@@ -728,3 +728,5 @@ impl DirMailStore {
         self.0.slot(account)
     }
 }
+
+mod write;
