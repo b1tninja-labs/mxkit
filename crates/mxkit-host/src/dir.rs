@@ -419,6 +419,81 @@ impl Inner {
         Ok(id)
     }
 
+    /// Remove the `\Deleted` messages of a folder, all of them or those among `only`, as one step under the
+    /// account's lock: the flags are read in the same call that removes, so no other call (`update_flags`
+    /// takes the same lock) can come between the choosing and the removing. For one who holds the lock
+    /// (`holder`) or one who does not.
+    ///
+    /// Like [`delete_many`](Self::delete_many) the files go first, are made durable once, and the state is
+    /// saved once after: a crash between leaves records of files that are gone, which the next scan drops.
+    /// Nothing lowers a counter. Returns the identifiers removed in order of UID; if deleting some file
+    /// failed the others are removed and recorded, and that error is returned instead.
+    fn expunge(
+        &self,
+        account: &Account,
+        folder: &Folder,
+        only: Option<&[MessageId]>,
+        holder: bool,
+    ) -> Result<Vec<MessageId>, StoreError> {
+        let (removed, failure) = self.with_state(account, |cx| {
+            let at = cx.state.folder(folder)?;
+            if !holder && at == 0 && cx.held {
+                return Err(StoreError::Locked);
+            }
+            let validity = cx.state.folders[at].validity;
+            let wanted: Option<HashSet<MessageId>> = only.map(|ids| ids.iter().copied().collect());
+            // The flags are what they are now, and stay so until this returns: the lock is held throughout.
+            let mut doomed: Vec<usize> = cx
+                .state
+                .messages
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| {
+                    m.folder == validity
+                        && m.flags.contains(Flags::DELETED)
+                        && wanted
+                            .as_ref()
+                            .is_none_or(|wanted| wanted.contains(&cx.state.id(m)))
+                })
+                .map(|(at, _)| at)
+                .collect();
+            doomed.sort_unstable_by_key(|&at| cx.state.messages[at].uid);
+            #[cfg(test)]
+            probe::at_expunge_window(account.local());
+            if doomed.is_empty() {
+                return Ok(((Vec::new(), None), false));
+            }
+            let names: Vec<&str> = doomed
+                .iter()
+                .map(|&at| cx.state.messages[at].file.as_str())
+                .collect();
+            let answers = self
+                .store
+                .delete_many(account, &names, !*cx.names_checked)?;
+            *cx.names_checked = true;
+            let mut gone = HashSet::new();
+            let mut removed = Vec::new();
+            let mut failure = None;
+            for (&at, answer) in doomed.iter().zip(answers) {
+                match answer {
+                    Ok(()) => {
+                        gone.insert(cx.state.messages[at].sequence);
+                        removed.push(cx.state.id(&cx.state.messages[at]));
+                    }
+                    Err(e) => {
+                        failure.get_or_insert(e);
+                    }
+                }
+            }
+            let changed = cx.state.retain(|record| !gone.contains(&record.sequence));
+            Ok(((removed, failure), changed))
+        })?;
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(removed),
+        }
+    }
+
     /// Delete messages of the inbox, for one who holds the lock (`holder`) or one who does not, and take them
     /// out of the state in one step. Every identifier is tried. At the end the first failure that is not
     /// [`StoreError::NoSuchMessage`] is returned, in the order of `ids`; if there is none and some identifier was
@@ -743,6 +818,15 @@ impl MailStore for DirMailStore {
         self.0.delete_many(account, &[id], false)
     }
 
+    fn expunge(
+        &self,
+        account: &Account,
+        folder: &Folder,
+        only: Option<&[MessageId]>,
+    ) -> Result<Vec<MessageId>, StoreError> {
+        self.0.expunge(account, folder, only, false)
+    }
+
     fn lock_maildrop(&self, account: &Account) -> Result<Box<dyn Maildrop>, StoreError> {
         let slot = self.0.slot(account);
         {
@@ -774,6 +858,14 @@ impl Maildrop for Lock {
     fn remove_many(&mut self, ids: &[MessageId]) -> Result<(), StoreError> {
         // The lock is this one's, so the operation need only find the account again.
         self.inner.delete_many(&self.account, ids, true)
+    }
+
+    fn expunge(
+        &mut self,
+        folder: &Folder,
+        only: Option<&[MessageId]>,
+    ) -> Result<Vec<MessageId>, StoreError> {
+        self.inner.expunge(&self.account, folder, only, true)
     }
 }
 

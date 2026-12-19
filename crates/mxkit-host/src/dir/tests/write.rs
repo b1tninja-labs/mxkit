@@ -3,6 +3,7 @@
 
 use super::*;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 fn work() -> Folder {
     Folder::new("Work").unwrap()
@@ -51,6 +52,15 @@ impl MailStore for Bare {
     }
 }
 
+/// A held maildrop that has only what the trait requires.
+struct Plain;
+
+impl Maildrop for Plain {
+    fn remove(&mut self, _: MessageId) -> Result<(), StoreError> {
+        Ok(())
+    }
+}
+
 #[test]
 fn the_defaults_of_the_new_methods_say_not_supported() {
     let store = Bare;
@@ -68,6 +78,14 @@ fn the_defaults_of_the_new_methods_say_not_supported() {
     };
     assert_eq!(
         store.copy_to(&ada(), id, &work()),
+        Err(StoreError::NotSupported)
+    );
+    assert_eq!(
+        store.expunge(&ada(), &work(), None),
+        Err(StoreError::NotSupported)
+    );
+    assert_eq!(
+        Plain.expunge(&Folder::inbox(), None),
         Err(StoreError::NotSupported)
     );
 }
@@ -762,4 +780,306 @@ fn a_copy_at_the_limit_copies_the_message_asked_for_when_an_earlier_one_has_gone
     let copy = store.copy_to(&ada(), ids[2], &work()).unwrap();
     assert_eq!(read_all(&store, &ada(), copy), b"message 2\r\n");
     assert_eq!(ids_in(&store, &work()), [copy]);
+}
+
+// ---- expunge ------------------------------------------------------------------------------------------------
+
+fn mark_deleted(store: &DirMailStore, ids: &[MessageId]) {
+    for &id in ids {
+        store
+            .update_flags(&ada(), id, Flags::DELETED, Flags::NONE)
+            .unwrap();
+    }
+}
+
+#[test]
+fn expunging_removes_exactly_the_deleted_in_one_save_and_one_directory_sync() {
+    let dirs = Dirs::new("expunge");
+    dirs.deliver(&ada(), 8);
+    let store = dirs.open();
+    let ids = ids(&store, &ada());
+    // A flag that is not \Deleted does not make a message go.
+    store
+        .update_flags(&ada(), ids[3], Flags::SEEN | Flags::FLAGGED, Flags::NONE)
+        .unwrap();
+    mark_deleted(&store, &[ids[5], ids[1], ids[6]]);
+
+    let counts = probe::counts();
+    let removed = store.expunge(&ada(), &Folder::inbox(), None).unwrap();
+    let spent = probe::counts();
+    assert_eq!(removed, [ids[1], ids[5], ids[6]], "in order of UID");
+    assert_eq!(spent.state_saves - counts.state_saves, 1);
+    assert_eq!(spent.state_reads, counts.state_reads);
+    assert!(
+        spent.syncs - counts.syncs <= 4,
+        "{spent:?} after {counts:?}"
+    );
+
+    let listing = store.list(&ada(), &Folder::inbox()).unwrap();
+    let left: Vec<_> = listing.messages.iter().map(|m| m.uid).collect();
+    assert_eq!(left, [1, 3, 4, 5, 8]);
+    assert_eq!(listing.uid_next, 9, "a UID was given back");
+    assert_eq!(dirs.names(&ada()).len(), 5);
+    // Nothing to do is nothing saved and nothing made durable.
+    let counts = probe::counts();
+    assert_eq!(store.expunge(&ada(), &Folder::inbox(), None), Ok(vec![]));
+    assert_eq!(probe::counts().state_saves, counts.state_saves);
+    assert_eq!(probe::counts().syncs, counts.syncs);
+    // After a restart the same.
+    drop(store);
+    let store = dirs.open();
+    assert_eq!(
+        store.list(&ada(), &Folder::inbox()).unwrap().messages.len(),
+        5
+    );
+}
+
+#[test]
+fn expunging_the_named_ones_leaves_the_other_deleted_and_ignores_what_does_not_fit() {
+    let dirs = Dirs::new("expunge-only");
+    dirs.deliver(&ada(), 6);
+    let store = dirs.open();
+    let ids = ids(&store, &ada());
+    store.create_folder(&ada(), &work()).unwrap();
+    store.move_to(&ada(), ids[5], &work()).unwrap();
+    mark_deleted(&store, &[ids[0], ids[1], ids[2], ids[5]]);
+    let unknown = MessageId {
+        epoch: 1,
+        sequence: 99,
+    };
+    // ids[3] is not deleted, ids[5] is in another folder, ids[1] is named twice, and one is unknown.
+    let named = [ids[2], ids[3], ids[5], ids[1], ids[1], unknown];
+    let removed = store
+        .expunge(&ada(), &Folder::inbox(), Some(&named))
+        .unwrap();
+    assert_eq!(removed, [ids[1], ids[2]]);
+    let left = ids_in(&store, &Folder::inbox());
+    assert_eq!(left, [ids[0], ids[3], ids[4]]);
+    // The one in the other folder is still deleted and still there; the empty list names nothing.
+    assert_eq!(ids_in(&store, &work()), [ids[5]]);
+    assert_eq!(
+        store.expunge(&ada(), &Folder::inbox(), Some(&[])),
+        Ok(vec![])
+    );
+    assert_eq!(
+        store.expunge(&ada(), &folder("Nowhere"), None),
+        Err(StoreError::NoSuchFolder)
+    );
+    // A folder of its own: its deleted go, the inbox's do not.
+    let removed = store.expunge(&ada(), &work(), None).unwrap();
+    assert_eq!(removed, [ids[5]]);
+    assert_eq!(ids_in(&store, &Folder::inbox()), [ids[0], ids[3], ids[4]]);
+    let flags = store
+        .update_flags(&ada(), ids[0], Flags::NONE, Flags::NONE)
+        .unwrap();
+    assert_eq!(flags, Flags::DELETED);
+}
+
+#[test]
+fn the_holder_of_the_maildrop_expunges_and_others_are_kept_out_of_the_inbox() {
+    let dirs = Dirs::new("expunge-lock");
+    dirs.deliver(&ada(), 4);
+    let store = dirs.open();
+    let ids = ids(&store, &ada());
+    store.create_folder(&ada(), &work()).unwrap();
+    store.move_to(&ada(), ids[3], &work()).unwrap();
+    mark_deleted(&store, &ids);
+
+    let mut lock = store.lock_maildrop(&ada()).unwrap();
+    assert_eq!(
+        store.expunge(&ada(), &Folder::inbox(), None),
+        Err(StoreError::Locked)
+    );
+    // Not the maildrop's business: another folder.
+    assert_eq!(store.expunge(&ada(), &work(), None), Ok(vec![ids[3]]));
+    let before = probe::counts();
+    let removed = lock.expunge(&Folder::inbox(), Some(&ids[..2])).unwrap();
+    assert_eq!(removed, [ids[0], ids[1]]);
+    assert_eq!(probe::counts().state_saves - before.state_saves, 1);
+    // The holder may name another folder of the account too.
+    store.move_to(&ada(), ids[2], &work()).unwrap_err();
+    assert_eq!(lock.expunge(&work(), None), Ok(vec![]));
+    assert_eq!(lock.expunge(&Folder::inbox(), None), Ok(vec![ids[2]]));
+    assert_eq!(
+        lock.expunge(&folder("Nowhere"), None),
+        Err(StoreError::NoSuchFolder)
+    );
+    drop(lock);
+    assert_eq!(store.expunge(&ada(), &Folder::inbox(), None), Ok(vec![]));
+}
+
+/// A crash after the files are gone and before the state is saved: records of files that are not there, which
+/// the next scan drops, and no UID given twice.
+#[test]
+fn an_expunge_that_cannot_save_leaves_what_a_scan_cleans_and_reuses_no_uid() {
+    let dirs = Dirs::new("expunge-crash");
+    dirs.deliver(&ada(), 5);
+    let store = dirs.open();
+    let ids = ids(&store, &ada());
+    mark_deleted(&store, &[ids[0], ids[2]]);
+    probe::fail_saves(true);
+    let failed = store.expunge(&ada(), &Folder::inbox(), None);
+    probe::fail_saves(false);
+    assert!(failed.is_err());
+    drop(store);
+
+    let store = dirs.open();
+    let listing = store.list(&ada(), &Folder::inbox()).unwrap();
+    let uids: Vec<_> = listing.messages.iter().map(|m| m.uid).collect();
+    assert_eq!(uids, [2, 4, 5]);
+    assert_eq!(listing.uid_next, 6);
+    // Arrivals go on from there.
+    fs::write(
+        dirs.new_dir(&ada()).join("000000009999.000000000.7.0"),
+        "late",
+    )
+    .unwrap();
+    let listing = store.list(&ada(), &Folder::inbox()).unwrap();
+    assert_eq!(listing.messages.last().unwrap().uid, 6);
+}
+
+/// What the account's lock is for: the flags are read in the same step that removes. While the messages are
+/// chosen and not yet removed nobody else may change a flag, so the account's lock is held then.
+#[test]
+fn the_account_is_locked_between_choosing_the_deleted_and_removing_them() {
+    let dirs = Dirs::new("expunge-window");
+    // A local part of its own: the hook is found by it.
+    let account = Account::new("windowed", "example.org").unwrap();
+    dirs.deliver(&account, 2);
+    let store = dirs.open();
+    let id = ids(&store, &account)[0];
+    store
+        .update_flags(&account, id, Flags::DELETED, Flags::NONE)
+        .unwrap();
+
+    let free = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let (store, free, account) = (store.clone(), Arc::clone(&free), account.clone());
+        probe::on_expunge_window(account.clone().local(), move || {
+            let slot = store.0.slot(&account);
+            free.lock().unwrap().push(slot.inner.try_lock().is_ok());
+        });
+    }
+    assert_eq!(
+        store.expunge(&account, &Folder::inbox(), None),
+        Ok(vec![id])
+    );
+    assert_eq!(*free.lock().unwrap(), [false], "the window was open");
+}
+
+/// A session that clears `\Deleted` while another expunges: whichever comes first, the store never removes
+/// a message after saying that it is no longer deleted.
+///
+/// The window of the expunge is where the second session's change is tried. If the account were not locked
+/// there, the change would be told it was made and the message would then go.
+#[test]
+fn a_flag_cleared_while_an_expunge_runs_never_loses_the_message() {
+    for (batch, local) in [(false, "racesingle"), (true, "racebatch")] {
+        let dirs = Dirs::new(local);
+        let account = Account::new(local, "example.org").unwrap();
+        dirs.deliver(&account, 3);
+        let store = dirs.open();
+        let ids = ids(&store, &account);
+        for &id in &ids {
+            store
+                .update_flags(&account, id, Flags::DELETED, Flags::NONE)
+                .unwrap();
+        }
+
+        // Session B, started in the window: it clears \Deleted on the middle message. If the account is free
+        // in the window it is done there and then; if it is locked, B waits, and is done after.
+        let outcome = Arc::new(std::sync::Mutex::new(None));
+        let waiting = Arc::new(std::sync::Mutex::new(None));
+        {
+            let (store, outcome, waiting) =
+                (store.clone(), Arc::clone(&outcome), Arc::clone(&waiting));
+            let (target, account) = (ids[1], account.clone());
+            probe::on_expunge_window(local, move || {
+                let b = {
+                    let (store, account) = (store.clone(), account.clone());
+                    thread::spawn(move || {
+                        if batch {
+                            store
+                                .update_flags_many(
+                                    &account,
+                                    &[(target, Flags::NONE, Flags::DELETED)],
+                                )
+                                .unwrap()
+                                .remove(0)
+                        } else {
+                            store.update_flags(&account, target, Flags::NONE, Flags::DELETED)
+                        }
+                    })
+                };
+                if store.0.slot(&account).inner.try_lock().is_ok() {
+                    // Not locked: B can finish now.
+                    *outcome.lock().unwrap() = Some(b.join().unwrap());
+                } else {
+                    *waiting.lock().unwrap() = Some(b);
+                }
+            });
+        }
+        let removed = store.expunge(&account, &Folder::inbox(), None).unwrap();
+        let late = waiting.lock().unwrap().take();
+        if let Some(b) = late {
+            *outcome.lock().unwrap() = Some(b.join().unwrap());
+        }
+        let outcome = outcome.lock().unwrap().take().unwrap();
+        let there = store
+            .list(&account, &Folder::inbox())
+            .unwrap()
+            .messages
+            .iter()
+            .any(|m| m.id == ids[1]);
+        match outcome {
+            // B was told the flag is cleared: the message is there, and was not removed.
+            Ok(flags) => {
+                assert_eq!(flags, Flags::NONE);
+                assert!(there, "batch={batch}: told it is not deleted, and it went");
+                assert!(!removed.contains(&ids[1]));
+            }
+            // B came after: the message had gone, and B was told so.
+            Err(e) => {
+                assert_eq!(e, StoreError::NoSuchMessage);
+                assert!(!there);
+                assert!(removed.contains(&ids[1]));
+            }
+        }
+    }
+}
+
+/// And when the flag was cleared before the expunge looked, the message stays.
+#[test]
+fn a_message_whose_deleted_flag_was_cleared_before_the_expunge_stays() {
+    let dirs = Dirs::new("expunge-before");
+    dirs.deliver(&ada(), 2);
+    let store = dirs.open();
+    let ids = ids(&store, &ada());
+    mark_deleted(&store, &ids);
+    store
+        .update_flags(&ada(), ids[0], Flags::NONE, Flags::DELETED)
+        .unwrap();
+    assert_eq!(
+        store.expunge(&ada(), &Folder::inbox(), Some(&ids)),
+        Ok(vec![ids[1]])
+    );
+    assert_eq!(ids_in(&store, &Folder::inbox()), [ids[0]]);
+}
+
+#[test]
+fn the_removed_are_listed_in_order_of_uid_whatever_order_the_state_keeps() {
+    let dirs = Dirs::new("expunge-order");
+    dirs.deliver(&ada(), 3);
+    let store = dirs.open();
+    let ids = ids(&store, &ada());
+    store.create_folder(&ada(), &work()).unwrap();
+    // UIDs in the folder follow the moves, not the order of arrival.
+    for &id in &[ids[2], ids[0], ids[1]] {
+        store.move_to(&ada(), id, &work()).unwrap();
+    }
+    mark_deleted(&store, &ids);
+    assert_eq!(
+        store.expunge(&ada(), &work(), None),
+        Ok(vec![ids[2], ids[0], ids[1]])
+    );
 }

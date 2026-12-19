@@ -116,3 +116,29 @@ pub(super) fn at_read(local: &str) {
         gate.pass();
     }
 }
+
+/// What runs inside an expunge, under the account's lock, after the flags were read and before anything is removed.
+type Window = Arc<dyn Fn() + Send + Sync>;
+
+static WINDOWS: Mutex<Vec<(String, Window)>> = Mutex::new(Vec::new());
+
+/// Run `hook` inside every expunge of the account with this local part, in the window between choosing the
+/// messages and removing them. Tests use a local part of their own.
+pub(super) fn on_expunge_window(local: &str, hook: impl Fn() + Send + Sync + 'static) {
+    WINDOWS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push((local.to_owned(), Arc::new(hook)));
+}
+
+pub(super) fn at_expunge_window(local: &str) {
+    let hook = WINDOWS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find(|(l, _)| l == local)
+        .map(|(_, h)| Arc::clone(h));
+    if let Some(hook) = hook {
+        hook();
+    }
+}

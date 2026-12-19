@@ -417,6 +417,37 @@ pub trait MailStore: Send + Sync {
         Err(StoreError::NotSupported)
     }
 
+    /// Delete for good the messages of a folder that are `\Deleted` now, all of them or, with `only`, those
+    /// among the named ones, and return the identifiers removed in ascending order of UID. A message named
+    /// that is not in the folder, is gone, or is not `\Deleted` is left alone and is no error.
+    ///
+    /// The flags are read again under the account's lock, the same one [`update_flags`](Self::update_flags)
+    /// takes, so a message whose `\Deleted` was cleared before this looked is never removed, and one cleared
+    /// after has gone already: the store never removes what a caller has been told is no longer deleted.
+    /// A removed message is gone and stays gone; the state is saved once and the directory made durable
+    /// once. A failure to delete some file is returned after the others are done, as
+    /// [`Maildrop::remove_many`] does, and what was removed is then not reported: list again.
+    ///
+    /// For the inbox, [`StoreError::Locked`] while another session holds the maildrop; the holder uses
+    /// [`Maildrop::expunge`].
+    ///
+    /// The default answers [`StoreError::NotSupported`]: a loop of [`list`](Self::list) and
+    /// [`remove`](Self::remove) is the race this method exists to close.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NoSuchFolder`], [`StoreError::Locked`], [`StoreError::NotSupported`], or another
+    /// [`StoreError`].
+    fn expunge(
+        &self,
+        account: &Account,
+        folder: &Folder,
+        only: Option<&[MessageId]>,
+    ) -> Result<Vec<MessageId>, StoreError> {
+        let _ = (account, folder, only);
+        Err(StoreError::NotSupported)
+    }
+
     /// Take the exclusive-access lock a POP3 session holds on the maildrop (RFC 1939 section 4), which is the
     /// inbox. While it is held no one else can remove a message of the inbox or move it out. New mail still
     /// arrives. Dropping the result releases the lock.
@@ -475,5 +506,24 @@ pub trait Maildrop: Send {
             None if missing => Err(StoreError::NoSuchMessage),
             None => Ok(()),
         }
+    }
+
+    /// [`MailStore::expunge`] for the one who holds the lock: the `\Deleted` messages of `folder`, all of
+    /// them or those among `only`, removed under the account's lock after their flags are read again there.
+    /// Any folder of the account may be named; the inbox is the one whose messages others may not remove
+    /// meanwhile, and they are not here.
+    ///
+    /// The default answers [`StoreError::NotSupported`].
+    ///
+    /// # Errors
+    ///
+    /// As [`MailStore::expunge`], without [`StoreError::Locked`].
+    fn expunge(
+        &mut self,
+        folder: &Folder,
+        only: Option<&[MessageId]>,
+    ) -> Result<Vec<MessageId>, StoreError> {
+        let _ = (folder, only);
+        Err(StoreError::NotSupported)
     }
 }
