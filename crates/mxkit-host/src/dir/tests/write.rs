@@ -62,6 +62,14 @@ fn the_defaults_of_the_new_methods_say_not_supported() {
         store.append(&ada(), &work(), Flags::NONE, &mut std::io::empty(), 10),
         Err(StoreError::NotSupported)
     );
+    let id = MessageId {
+        epoch: 1,
+        sequence: 1,
+    };
+    assert_eq!(
+        store.copy_to(&ada(), id, &work()),
+        Err(StoreError::NotSupported)
+    );
 }
 
 #[test]
@@ -572,4 +580,186 @@ fn appends_from_many_threads_give_every_message_a_name_an_identifier_and_a_uid_o
     uids.dedup();
     assert_eq!(uids.len(), 60);
     assert_eq!(dirs.names(&ada()).len(), 60);
+}
+
+// ---- copy ---------------------------------------------------------------------------------------------------
+
+#[test]
+fn a_copy_has_the_flags_and_arrival_of_the_original_and_a_uid_and_identifier_of_its_own() {
+    let dirs = Dirs::new("copy");
+    dirs.deliver(&ada(), 2);
+    let store = dirs.open();
+    let ids = ids(&store, &ada());
+    store.create_folder(&ada(), &work()).unwrap();
+    let flags = Flags::SEEN | Flags::FLAGGED | Flags::DELETED;
+    store
+        .update_flags(&ada(), ids[1], flags, Flags::NONE)
+        .unwrap();
+    let source = store.list(&ada(), &Folder::inbox()).unwrap();
+
+    let counts = probe::counts();
+    let copy = store.copy_to(&ada(), ids[1], &work()).unwrap();
+    let spent = probe::counts();
+    assert_eq!(spent.state_saves - counts.state_saves, 1);
+    assert_eq!(spent.state_reads, counts.state_reads);
+
+    assert_ne!(copy, ids[1]);
+    let there = store.list(&ada(), &work()).unwrap();
+    assert_eq!(there.messages.len(), 1);
+    let made = there.messages[0];
+    assert_eq!((made.id, made.uid, made.flags), (copy, 1, flags));
+    assert_eq!(made.size, source.messages[1].size);
+    assert_eq!(made.arrived, source.messages[1].arrived);
+    assert_eq!(
+        read_all(&store, &ada(), copy),
+        read_all(&store, &ada(), ids[1])
+    );
+    // The original is as it was, in the folder it was in.
+    assert_eq!(store.list(&ada(), &Folder::inbox()).unwrap(), source);
+    // A file of its own: the original can go and the copy stays, and flags are not shared.
+    assert_eq!(dirs.names(&ada()).len(), 3);
+    store.remove(&ada(), ids[1]).unwrap();
+    assert_eq!(read_all(&store, &ada(), copy), b"message 1\r\n");
+    store
+        .update_flags(&ada(), copy, Flags::SEEN, Flags::DELETED)
+        .unwrap();
+    // After a restart.
+    drop(store);
+    let store = dirs.open();
+    let there = store.list(&ada(), &work()).unwrap();
+    assert_eq!(there.messages[0].flags, Flags::SEEN | Flags::FLAGGED);
+    assert_eq!(there.uid_next, 2);
+}
+
+#[test]
+fn a_copy_may_go_to_the_folder_it_is_in_or_the_inbox_and_never_repeats_a_uid() {
+    let dirs = Dirs::new("copy-where");
+    dirs.deliver(&ada(), 1);
+    let store = dirs.open();
+    let id = ids(&store, &ada())[0];
+    store.create_folder(&ada(), &work()).unwrap();
+    let in_work = store.move_to(&ada(), id, &work()).unwrap();
+    assert_eq!(in_work, 1);
+    let twice = [
+        store.copy_to(&ada(), id, &work()).unwrap(),
+        store.copy_to(&ada(), id, &work()).unwrap(),
+    ];
+    store.remove(&ada(), twice[1]).unwrap();
+    let again = store.copy_to(&ada(), id, &work()).unwrap();
+    let uids: Vec<_> = store
+        .list(&ada(), &work())
+        .unwrap()
+        .messages
+        .iter()
+        .map(|m| m.uid)
+        .collect();
+    assert_eq!(uids, [1, 2, 4]);
+    // Into the inbox while another session holds the maildrop: new mail, which is allowed.
+    let lock = store.lock_maildrop(&ada()).unwrap();
+    let home = store.copy_to(&ada(), again, &Folder::inbox()).unwrap();
+    drop(lock);
+    assert_eq!(ids_in(&store, &Folder::inbox()), [home]);
+}
+
+fn ids_in(store: &DirMailStore, folder: &Folder) -> Vec<MessageId> {
+    let listing = store.list(&ada(), folder).unwrap();
+    listing.messages.iter().map(|m| m.id).collect()
+}
+
+#[test]
+fn copying_what_is_not_there_is_refused_and_leaves_nothing() {
+    let dirs = Dirs::new("copy-refuse");
+    dirs.deliver(&ada(), 2);
+    let limits = crate::Limits {
+        max_messages: 2,
+        max_folders: 10,
+    };
+    let store =
+        DirMailStore::with_limits(dirs.base.join("mail"), dirs.base.join("state"), limits).unwrap();
+    let ids = ids(&store, &ada());
+    store.create_folder(&ada(), &work()).unwrap();
+    let unknown = MessageId {
+        epoch: 1,
+        sequence: 99,
+    };
+    assert_eq!(
+        store.copy_to(&ada(), unknown, &work()),
+        Err(StoreError::NoSuchMessage)
+    );
+    assert_eq!(
+        store.copy_to(&ada(), ids[0], &folder("Nowhere")),
+        Err(StoreError::NoSuchFolder)
+    );
+    // At the limit.
+    assert_eq!(
+        store.copy_to(&ada(), ids[0], &work()),
+        Err(StoreError::TooManyMessages)
+    );
+    // The file went from under the state: the message is gone, and no copy of nothing is made.
+    fs::remove_file(dirs.new_dir(&ada()).join("000000001000.000000000.7.0")).unwrap();
+    assert_eq!(
+        store.copy_to(&ada(), ids[0], &work()),
+        Err(StoreError::NoSuchMessage)
+    );
+    // Another account's identifier means nothing here.
+    let bob = Account::new("bob", "example.org").unwrap();
+    assert_eq!(
+        store.copy_to(&bob, ids[1], &Folder::inbox()),
+        Err(StoreError::NoSuchMessage)
+    );
+    assert_eq!(dirs.names(&ada()).len(), 1);
+    assert_eq!(store.list(&ada(), &work()).unwrap().uid_next, 1);
+}
+
+#[test]
+fn a_copy_that_fails_early_leaves_no_trace_and_one_that_fails_late_burns_only_its_uid() {
+    let dirs = Dirs::new("copy-crash");
+    dirs.deliver(&ada(), 1);
+    let store = dirs.open();
+    let id = ids(&store, &ada())[0];
+    store.create_folder(&ada(), &work()).unwrap();
+    let names = dirs.names(&ada());
+
+    probe::fail_saves(true);
+    let early = store.copy_to(&ada(), id, &work());
+    probe::fail_saves(false);
+    assert!(early.is_err());
+    assert_eq!(dirs.names(&ada()), names);
+    assert_eq!(store.list(&ada(), &work()).unwrap().uid_next, 1);
+
+    probe::fail_renames(true);
+    let late = store.copy_to(&ada(), id, &work());
+    probe::fail_renames(false);
+    assert!(late.is_err());
+    assert_eq!(dirs.names(&ada()), names, "a partial or a stray file");
+    drop(store);
+
+    let store = dirs.open();
+    let listing = store.list(&ada(), &work()).unwrap();
+    assert_eq!(listing.messages.len(), 0);
+    assert_eq!(listing.uid_next, 2, "the UID was given back, or not kept");
+    let copy = store.copy_to(&ada(), id, &work()).unwrap();
+    let listing = store.list(&ada(), &work()).unwrap();
+    assert_eq!((listing.messages[0].id, listing.messages[0].uid), (copy, 2));
+    assert_eq!(read_all(&store, &ada(), copy), b"message 0\r\n");
+}
+
+/// Making room drops the records of messages that have gone, which moves the ones after them: the message to
+/// copy is looked for after that.
+#[test]
+fn a_copy_at_the_limit_copies_the_message_asked_for_when_an_earlier_one_has_gone() {
+    let dirs = Dirs::new("copy-shift");
+    dirs.deliver(&ada(), 3);
+    let limits = crate::Limits {
+        max_messages: 3,
+        max_folders: 10,
+    };
+    let store =
+        DirMailStore::with_limits(dirs.base.join("mail"), dirs.base.join("state"), limits).unwrap();
+    let ids = ids(&store, &ada());
+    store.create_folder(&ada(), &work()).unwrap();
+    fs::remove_file(dirs.new_dir(&ada()).join("000000001000.000000000.7.0")).unwrap();
+    let copy = store.copy_to(&ada(), ids[2], &work()).unwrap();
+    assert_eq!(read_all(&store, &ada(), copy), b"message 2\r\n");
+    assert_eq!(ids_in(&store, &work()), [copy]);
 }

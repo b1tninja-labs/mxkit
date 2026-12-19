@@ -4,13 +4,13 @@
 //! gives, and deletes them; it follows no link or junction and never looks into `tmp`. What a reader does with
 //! mail (folders, flags, identifiers) is in the state directory, one file for each account.
 //!
-//! The one exception to "a reader creates nothing there" is [`append`](crate::MailStore::append): the contract
-//! says a reader keeps its folders elsewhere, but a message that a reader makes has to be a file somewhere, and
-//! `list` finds files in `new` and nowhere else. It is written as the delivery writer writes: aside, under a
+//! The exception to "a reader creates nothing there" is [`append`](crate::MailStore::append) and
+//! [`copy_to`](crate::MailStore::copy_to): the contract says a reader keeps its folders elsewhere, but a message
+//! that a reader makes has to be a file somewhere, and `list` finds files in `new` and nowhere else. It is written as the delivery writer writes: aside, under a
 //! name no reader takes for a message (`~append.<pid>.<n>.tmp`, in `new` rather than `tmp`, which is not ours),
 //! made durable, and then given a message name by a rename, so a file with a message name is whole. The name is
 //! `<seconds>.<nanoseconds>.<pid>.<counter>` with the pid of this process, so no name of the writer's
-//! is ever made. Folders are not directories: a message of any folder is a file of `new`, and any other reader
+//! is ever made (a copy keeps the time of the original, so its arrival is the same). Folders are not directories: a message of any folder is a file of `new`, and any other reader
 //! of the delivery store sees an appended message as delivered mail.
 
 mod delivered;
@@ -596,6 +596,39 @@ impl MailStore for DirMailStore {
             let id = self.0.publish(account, cx, staged, to, flags, None)?;
             // Saved already, before the file took its name.
             Ok((id, false))
+        })
+    }
+
+    fn copy_to(
+        &self,
+        account: &Account,
+        id: MessageId,
+        folder: &Folder,
+    ) -> Result<MessageId, StoreError> {
+        let tag = self.0.made.fetch_add(1, Ordering::Relaxed);
+        // The copy is made under the account's lock: the source is a file in this machine, and what is read
+        // is what a state of this moment names. A very large message holds the account's other calls for as
+        // long as it takes to copy it.
+        self.0.with_state(account, |cx| {
+            cx.state.find(id)?;
+            let to = cx.state.folder(folder)?;
+            self.0.make_room(account, cx.state)?;
+            // Again: a scan that makes room drops records, and moves the others.
+            let at = cx.state.find(id)?;
+            let (file, flags) = {
+                let record = &cx.state.messages[at];
+                (record.file.clone(), record.flags)
+            };
+            let mut source = self.0.store.read(account, &file, !*cx.names_checked)?;
+            *cx.names_checked = true;
+            let staged = self
+                .0
+                .store
+                .stage(account, &mut source, u64::MAX, false, tag)?;
+            // The copy arrived when the original did.
+            let arrived = file.rsplitn(3, '.').nth(2);
+            let copy = self.0.publish(account, cx, staged, to, flags, arrived)?;
+            Ok((copy, false))
         })
     }
 

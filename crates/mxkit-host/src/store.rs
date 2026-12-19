@@ -362,6 +362,30 @@ pub trait MailStore: Send + Sync {
         Err(StoreError::NotSupported)
     }
 
+    /// Copy a message into a folder, and return the identifier of the copy. The copy has the flags the
+    /// original has now and its arrival time, a UID of its own in the folder, and an identifier of its own;
+    /// the original stays. The folder may be the one the message is in.
+    ///
+    /// All or nothing: no copy is visible until it is whole and on disk, and one that fails leaves the
+    /// folder as it was (apart from a UID that is not given again). Copying one message at a time is not
+    /// atomic for a batch.
+    ///
+    /// The default answers [`StoreError::NotSupported`].
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NoSuchMessage`], [`StoreError::NoSuchFolder`], [`StoreError::TooManyMessages`],
+    /// [`StoreError::NotSupported`], or another [`StoreError`].
+    fn copy_to(
+        &self,
+        account: &Account,
+        id: MessageId,
+        folder: &Folder,
+    ) -> Result<MessageId, StoreError> {
+        let _ = (account, id, folder);
+        Err(StoreError::NotSupported)
+    }
+
     /// Store a new message in a folder (IMAP APPEND), and return its identifier. The UID is in the folder's
     /// next [`list`](Self::list). At most `max` octets are read from `data`, and one more is read to see
     /// that there is no further octet: a message that has more is refused, whatever the reader still holds.
