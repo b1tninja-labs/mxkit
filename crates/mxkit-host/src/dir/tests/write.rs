@@ -1083,3 +1083,70 @@ fn the_removed_are_listed_in_order_of_uid_whatever_order_the_state_keeps() {
         Ok(vec![ids[2], ids[0], ids[1]])
     );
 }
+
+// ---- folders other than the inbox ---------------------------------------------------------------------------
+
+/// The costs the inbox has are the costs of every folder: a batch of flags is one save, a move is one save, and
+/// looking at a folder saves nothing.
+#[test]
+fn operations_in_another_folder_cost_what_they_cost_in_the_inbox() {
+    let dirs = Dirs::new("folder-costs");
+    dirs.deliver(&ada(), 20);
+    let store = dirs.open();
+    let ids = ids(&store, &ada());
+    store.create_folder(&ada(), &work()).unwrap();
+    let before = probe::counts();
+    for &id in &ids {
+        store.move_to(&ada(), id, &work()).unwrap();
+    }
+    assert_eq!(probe::counts().state_saves - before.state_saves, 20);
+
+    let before = probe::counts();
+    let changes: Vec<_> = ids
+        .iter()
+        .map(|&id| (id, Flags::SEEN, Flags::NONE))
+        .collect();
+    let answers = store.update_flags_many(&ada(), &changes).unwrap();
+    assert!(answers.iter().all(Result::is_ok));
+    let spent = probe::counts();
+    assert_eq!(spent.state_saves - before.state_saves, 1);
+    assert_eq!(spent.state_reads, before.state_reads);
+    assert!(
+        spent.syncs - before.syncs <= 4,
+        "{spent:?} after {before:?}"
+    );
+
+    let before = probe::counts();
+    let listing = store.list(&ada(), &work()).unwrap();
+    for message in &listing.messages {
+        assert_eq!(message.flags, Flags::SEEN);
+        store.open(&ada(), message.id).unwrap();
+    }
+    let spent = probe::counts();
+    assert_eq!(spent.state_saves, before.state_saves);
+    assert_eq!(spent.syncs, before.syncs);
+    assert_eq!(listing.messages.len(), 20);
+    // A change that changes nothing saves nothing, here as in the inbox.
+    store.update_flags_many(&ada(), &changes).unwrap();
+    assert_eq!(probe::counts().state_saves, spent.state_saves);
+}
+
+/// A move that cannot be saved moves nothing, and what is listed after is what the file holds.
+#[test]
+fn a_move_that_cannot_be_saved_moves_nothing_and_burns_no_uid() {
+    let dirs = Dirs::new("move-fail");
+    dirs.deliver(&ada(), 2);
+    let store = dirs.open();
+    let ids = ids(&store, &ada());
+    store.create_folder(&ada(), &work()).unwrap();
+    probe::fail_saves(true);
+    let failed = store.move_to(&ada(), ids[0], &work());
+    probe::fail_saves(false);
+    assert!(failed.is_err());
+    assert_eq!(store.list(&ada(), &work()).unwrap().messages.len(), 0);
+    assert_eq!(store.move_to(&ada(), ids[1], &work()), Ok(1));
+    assert_eq!(
+        store.list(&ada(), &Folder::inbox()).unwrap().messages.len(),
+        1
+    );
+}

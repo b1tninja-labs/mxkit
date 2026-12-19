@@ -2,7 +2,9 @@
 
 mod common;
 
+use std::fs;
 use std::io::Cursor;
+use std::str::FromStr;
 
 use common::{Scratch, ada, content, inbox, snapshot};
 use mxkit_host::{Flags, Folder, MailStore, StoreError};
@@ -161,4 +163,131 @@ fn append_errors_say_what_is_wrong_and_nothing_of_the_message() {
             .unwrap_err(),
         StoreError::TooLarge
     );
+}
+
+/// What the inbox is given by the store of the delivery writer, every folder has too: flags, identifiers,
+/// UIDs that go up and are not reused, and a listing in order of UID, across a restart.
+#[test]
+fn a_folder_other_than_the_inbox_lists_opens_and_keeps_flags_and_uids_across_restarts() {
+    let scratch = Scratch::new();
+    for (n, text) in ["one", "two", "three", "four"].iter().enumerate() {
+        scratch.deliver(1000 + n as u64, text);
+    }
+    let store = scratch.open();
+    let ids: Vec<_> = inbox(&store).messages.iter().map(|m| m.id).collect();
+    let (work, archive) = (folder("Work"), folder("Archive"));
+    store.create_folder(&ada(), &work).unwrap();
+    store.create_folder(&ada(), &archive).unwrap();
+    // Moved in an order that is not the order of arrival: the listing goes by UID.
+    assert_eq!(store.move_to(&ada(), ids[2], &work), Ok(1));
+    assert_eq!(store.move_to(&ada(), ids[0], &work), Ok(2));
+    assert_eq!(store.move_to(&ada(), ids[3], &archive), Ok(1));
+    // Flags: one at a time and as a batch, in a folder that is not the inbox.
+    assert_eq!(
+        store.update_flags(&ada(), ids[2], Flags::SEEN, Flags::NONE),
+        Ok(Flags::SEEN)
+    );
+    let unknown = mxkit_host::MessageId::from_str("0000000000000001-1").unwrap();
+    let answers = store
+        .update_flags_many(
+            &ada(),
+            &[
+                (ids[0], Flags::FLAGGED | Flags::DELETED, Flags::NONE),
+                (unknown, Flags::SEEN, Flags::NONE),
+                (ids[0], Flags::NONE, Flags::DELETED),
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        answers,
+        [
+            Ok(Flags::FLAGGED | Flags::DELETED),
+            Err(StoreError::NoSuchMessage),
+            Ok(Flags::FLAGGED)
+        ]
+    );
+    drop(store);
+
+    let store = scratch.open();
+    let listing = store.list(&ada(), &work).unwrap();
+    let summary: Vec<_> = listing
+        .messages
+        .iter()
+        .map(|m| (m.id, m.uid, m.flags))
+        .collect();
+    assert_eq!(
+        summary,
+        [(ids[2], 1, Flags::SEEN), (ids[0], 2, Flags::FLAGGED)]
+    );
+    assert_eq!(listing.uid_next, 3);
+    assert_eq!(content(&store, ids[2]), "three");
+    assert_eq!(content(&store, ids[3]), "four");
+    // The inbox is empty of what moved, and the other folder is its own.
+    assert_eq!(inbox(&store).messages.len(), 1);
+    assert_eq!(store.list(&ada(), &archive).unwrap().messages.len(), 1);
+    // Between folders the UID is new each time and above every one the folder gave.
+    assert_eq!(store.move_to(&ada(), ids[2], &archive), Ok(2));
+    assert_eq!(store.move_to(&ada(), ids[2], &work), Ok(3));
+    assert_eq!(store.list(&ada(), &work).unwrap().uid_next, 4);
+    // A message removed from a folder is gone for good, and its UID is not given again.
+    store.remove(&ada(), ids[2]).unwrap();
+    assert_eq!(store.remove(&ada(), ids[2]), Err(StoreError::NoSuchMessage));
+    assert_eq!(store.move_to(&ada(), ids[0], &work), Ok(2));
+    assert_eq!(store.move_to(&ada(), ids[3], &work), Ok(4));
+}
+
+#[test]
+fn a_message_that_went_from_the_store_leaves_its_folder_and_keeps_its_uid_taken() {
+    let scratch = Scratch::new();
+    let path = scratch.deliver(1000, "one");
+    scratch.deliver(2000, "two");
+    let store = scratch.open();
+    let ids: Vec<_> = inbox(&store).messages.iter().map(|m| m.id).collect();
+    store.create_folder(&ada(), &folder("Work")).unwrap();
+    store.move_to(&ada(), ids[0], &folder("Work")).unwrap();
+    store.move_to(&ada(), ids[1], &folder("Work")).unwrap();
+    fs::remove_file(path).unwrap();
+    let listing = store.list(&ada(), &folder("Work")).unwrap();
+    assert_eq!(listing.messages.len(), 1);
+    assert_eq!((listing.messages[0].id, listing.uid_next), (ids[1], 3));
+    assert_eq!(
+        store.open(&ada(), ids[0]).err(),
+        Some(StoreError::NoSuchMessage)
+    );
+}
+
+/// The limit is the account's, folders together.
+#[test]
+fn messages_of_every_folder_count_against_the_account() {
+    let scratch = Scratch::new();
+    scratch.deliver(1000, "one");
+    scratch.deliver(2000, "two");
+    let store = scratch.open_with(2, 10);
+    let work = folder("Work");
+    store.create_folder(&ada(), &work).unwrap();
+    for message in inbox(&store).messages {
+        store.move_to(&ada(), message.id, &work).unwrap();
+    }
+    let refused = store.append(
+        &ada(),
+        &Folder::inbox(),
+        Flags::NONE,
+        &mut Cursor::new(&b"x"[..]),
+        10,
+    );
+    assert_eq!(refused, Err(StoreError::TooManyMessages));
+    let ids: Vec<_> = store
+        .list(&ada(), &work)
+        .unwrap()
+        .messages
+        .iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(
+        store.copy_to(&ada(), ids[0], &Folder::inbox()),
+        Err(StoreError::TooManyMessages)
+    );
+    assert_eq!(store.expunge(&ada(), &work, None), Ok(vec![]));
+    store.remove(&ada(), ids[0]).unwrap();
+    assert!(store.copy_to(&ada(), ids[1], &work).is_ok());
 }
