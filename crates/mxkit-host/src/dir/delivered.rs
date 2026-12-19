@@ -2,7 +2,7 @@
 
 use std::collections::{BinaryHeap, HashMap};
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -204,6 +204,172 @@ impl Delivered {
             super::state::sync_directory(&directory)?;
         }
         Ok(answers)
+    }
+}
+
+/// A message written aside in `new`, under a name that no reader takes for a message (it has a `~` and no
+/// message name has), and not yet one. Dropped without [`publish`](Self::publish), it removes itself.
+pub(super) struct Staged {
+    directory: PathBuf,
+    path: PathBuf,
+    /// Octets written.
+    pub(super) size: u64,
+    armed: bool,
+}
+
+impl Staged {
+    pub(super) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    /// Make it the message `name`, which no entry of the directory has. The file was made durable when it was
+    /// written; this makes the new name durable, and nothing else is looked at after it.
+    ///
+    /// The rename is the only moment a message appears, and it appears whole.
+    pub(super) fn publish(mut self, name: &str) -> Result<(), StoreError> {
+        debug_assert!(is_message_name(name));
+        #[cfg(test)]
+        if super::probe::renames_fail() {
+            return Err(StoreError::Io(io::ErrorKind::Other));
+        }
+        let target = self.directory.join(name);
+        // `rename` replaces a file on every system this crate runs on, so a name that is taken is refused here.
+        // Nothing else in this process makes this name (it holds the pid and a counter), and the writer of the
+        // delivery store makes one of its own with its own process number.
+        match fs::symlink_metadata(&target) {
+            Ok(_) => return Err(StoreError::Io(io::ErrorKind::AlreadyExists)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        fs::rename(&self.path, &target)?;
+        // From here the file is the message's, whatever follows.
+        self.armed = false;
+        // Windows writes the rename's metadata when the renamed file is flushed.
+        #[cfg(windows)]
+        {
+            OpenOptions::new().write(true).open(&target)?.sync_all()?;
+            #[cfg(test)]
+            super::probe::bump(|c| c.syncs += 1);
+        }
+        super::state::sync_directory(&self.directory)
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if self.armed {
+            // A file that stays is ignored by every reader; the next stage under this name replaces it.
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+impl Delivered {
+    /// The `new` directory of an account, made if it is missing: this is the one place the crate makes
+    /// anything in the delivery store, because a message appended to an account that has had no mail needs it.
+    /// The directories get the writer's modes (`docs/store.md`: 0770, less the umask). One that is there and is
+    /// a link, is not a directory, or is written in another case than the account's is refused.
+    fn mailbox_for_write(&self, account: &Account) -> Result<PathBuf, StoreError> {
+        if !fs::metadata(&self.root)?.is_dir() {
+            return Err(StoreError::Io(io::ErrorKind::NotADirectory));
+        }
+        let mut path = self.root.clone();
+        for name in [account.domain(), account.local(), "new"] {
+            let child = path.join(name);
+            match fs::symlink_metadata(&child) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => return Err(StoreError::Io(io::ErrorKind::NotADirectory)),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    #[allow(unused_mut)]
+                    let mut builder = fs::DirBuilder::new();
+                    #[cfg(unix)]
+                    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o770);
+                    match builder.create(&child) {
+                        Ok(()) => super::state::sync_directory(&path)?,
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(e) => return Err(e.into()),
+                    }
+                    // Not a link someone put there in the meantime.
+                    if !fs::symlink_metadata(&child)?.is_dir() {
+                        return Err(StoreError::Io(io::ErrorKind::NotADirectory));
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+            // A file system that ignores case would answer for `Example.ORG` too.
+            if !has_entry(&path, name)? {
+                return Err(StoreError::Io(io::ErrorKind::AlreadyExists));
+            }
+            path = child;
+        }
+        Ok(path)
+    }
+
+    /// Read `source` to its end into a new file in the account's `new`, under a name that is no message's, and
+    /// make it durable. At most `max` octets: one more read tells whether there is a further octet, and
+    /// [`StoreError::TooLarge`] is the answer to that. With `reject_nul` a NUL octet is
+    /// [`StoreError::InvalidMessage`]. Whatever goes wrong, nothing is left.
+    ///
+    /// `tag` is unique among the calls of this process.
+    pub(super) fn stage(
+        &self,
+        account: &Account,
+        source: &mut dyn Read,
+        max: u64,
+        reject_nul: bool,
+        tag: u64,
+    ) -> Result<Staged, StoreError> {
+        let directory = self.mailbox_for_write(account)?;
+        let path = directory.join(format!("~append.{}.{tag}.tmp", std::process::id()));
+        // Left by a crash of a process that had this number, or put there by someone: not to be written through.
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o640);
+        let mut file = options.open(&path)?;
+        let mut staged = Staged {
+            directory,
+            path,
+            size: 0,
+            armed: true,
+        };
+        let mut limited = source.take(max.saturating_add(1));
+        let mut buffer = vec![0_u8; 64 * 1024];
+        loop {
+            let read = match limited.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => read,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e.into()),
+            };
+            let chunk = &buffer[..read];
+            staged.size += read as u64;
+            if staged.size > max {
+                return Err(StoreError::TooLarge);
+            }
+            if reject_nul && chunk.contains(&0) {
+                return Err(StoreError::InvalidMessage);
+            }
+            file.write_all(chunk)?;
+        }
+        file.sync_all()?;
+        #[cfg(test)]
+        super::probe::bump(|c| c.syncs += 1);
+        Ok(staged)
+    }
+
+    /// Whether `directory` has no entry of this name, a link or a directory included.
+    pub(super) fn name_is_free(directory: &Path, name: &str) -> Result<bool, StoreError> {
+        match fs::symlink_metadata(directory.join(name)) {
+            Ok(_) => Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(e) => Err(e.into()),
+        }
     }
 }
 

@@ -165,18 +165,38 @@ impl State {
 
     /// A message newly seen in the store, which goes to the inbox. Returns its sequence number.
     pub(super) fn add(&mut self, file: String) -> Result<u64, StoreError> {
+        self.add_to(0, file, Flags::NONE).map(|id| id.sequence)
+    }
+
+    /// A message of the store, in the folder at `folder`: the next sequence number, the next UID of the folder,
+    /// and these flags. Nothing is changed when an identifier space is used up.
+    pub(super) fn add_to(
+        &mut self,
+        folder: usize,
+        file: String,
+        flags: Flags,
+    ) -> Result<MessageId, StoreError> {
         let sequence = self.next_sequence;
-        self.next_sequence = sequence.checked_add(1).ok_or(StoreError::Exhausted)?;
-        let uid = self.next_uid(0)?;
+        let next_sequence = sequence.checked_add(1).ok_or(StoreError::Exhausted)?;
+        let uid = self.next_uid(folder)?;
+        self.next_sequence = next_sequence;
         self.index.insert(sequence, self.messages.len());
         self.messages.push(Record {
             sequence,
-            folder: self.inbox_validity(),
+            folder: self.folders[folder].validity,
             uid,
-            flags: Flags::NONE,
+            flags,
             file,
         });
-        Ok(sequence)
+        Ok(MessageId {
+            epoch: self.epoch,
+            sequence,
+        })
+    }
+
+    /// Whether a record has this name in the delivery store.
+    pub(super) fn has_file(&self, name: &str) -> bool {
+        self.messages.iter().any(|m| m.file == name)
     }
 
     fn write(&self) -> String {

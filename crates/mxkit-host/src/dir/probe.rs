@@ -21,6 +21,7 @@ pub(super) struct Counts {
 thread_local! {
     static COUNTS: Cell<Counts> = const { Cell::new(Counts { state_reads: 0, state_checks: 0, state_saves: 0, syncs: 0, listings: 0 }) };
     static FAIL_SAVES: Cell<bool> = const { Cell::new(false) };
+    static FAIL_RENAMES: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(super) fn bump(change: impl FnOnce(&mut Counts)) {
@@ -42,6 +43,16 @@ pub(super) fn fail_saves(fail: bool) {
 
 pub(super) fn saves_fail() -> bool {
     FAIL_SAVES.with(Cell::get)
+}
+
+/// Make the rename that turns a written file into a message fail on this thread, as a crash just before it
+/// would.
+pub(super) fn fail_renames(fail: bool) {
+    FAIL_RENAMES.with(|f| f.set(fail));
+}
+
+pub(super) fn renames_fail() -> bool {
+    FAIL_RENAMES.with(Cell::get)
 }
 
 /// A gate a read of one account's state waits at.

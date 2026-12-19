@@ -39,6 +39,12 @@ pub enum StoreError {
     /// The store does not do this. The default of every method added after the first release of the traits
     /// answers so, which is right for a store that cannot, and never a silent success.
     NotSupported,
+    /// A message was longer than the bound the caller set.
+    TooLarge,
+    /// The content is not one this store keeps: it holds a NUL octet.
+    InvalidMessage,
+    /// The account has as many messages as the store lists, and takes no more.
+    TooManyMessages,
     /// The file system refused.
     Io(io::ErrorKind),
 }
@@ -59,6 +65,9 @@ impl fmt::Display for StoreError {
             Self::CorruptState => "the mail state file cannot be read",
             Self::Exhausted => "no identifiers are left",
             Self::NotSupported => "the store does not do this",
+            Self::TooLarge => "the message is too large",
+            Self::InvalidMessage => "the message cannot be kept",
+            Self::TooManyMessages => "too many messages",
             Self::Io(kind) => return write!(f, "the mail store failed: {kind}"),
         })
     }
@@ -350,6 +359,37 @@ pub trait MailStore: Send + Sync {
         to: &Folder,
     ) -> Result<(), StoreError> {
         let _ = (account, from, to);
+        Err(StoreError::NotSupported)
+    }
+
+    /// Store a new message in a folder (IMAP APPEND), and return its identifier. The UID is in the folder's
+    /// next [`list`](Self::list). At most `max` octets are read from `data`, and one more is read to see
+    /// that there is no further octet: a message that has more is refused, whatever the reader still holds.
+    /// A message with a NUL octet is refused as well: IMAP's plain literal cannot carry one (RFC 9051
+    /// section 9, `CHAR8`), and what a reader cannot send back must not be kept.
+    ///
+    /// All or nothing, and nothing partial is ever visible: the data is written aside, made durable and
+    /// only then made a message. An error from `data` leaves the account as it was.
+    ///
+    /// A store may hold the account's other operations off while it reads `data`, or not; a caller that
+    /// reads from a peer should have the data in hand (a bounded literal) or accept that.
+    ///
+    /// The default answers [`StoreError::NotSupported`].
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NoSuchFolder`], [`StoreError::TooLarge`], [`StoreError::InvalidMessage`],
+    /// [`StoreError::TooManyMessages`], [`StoreError::NotSupported`], [`StoreError::Io`] for a failure of
+    /// `data`, or another [`StoreError`].
+    fn append(
+        &self,
+        account: &Account,
+        folder: &Folder,
+        flags: Flags,
+        data: &mut dyn Read,
+        max: usize,
+    ) -> Result<MessageId, StoreError> {
+        let _ = (account, folder, flags, data, max);
         Err(StoreError::NotSupported)
     }
 

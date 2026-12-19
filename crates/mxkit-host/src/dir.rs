@@ -1,9 +1,17 @@
 //! A [`MailStore`] over the delivery store of `smtpkit`'s `docs/store.md`.
 //!
 //! In the delivery store it lists `<domain>/<local>/new`, reads regular files there whose names the contract
-//! gives, and deletes them; it creates, renames and changes nothing, follows no link or junction, and never
-//! looks into `tmp`. What a reader does with mail (folders, flags, identifiers) is in the state directory,
-//! one file for each account.
+//! gives, and deletes them; it follows no link or junction and never looks into `tmp`. What a reader does with
+//! mail (folders, flags, identifiers) is in the state directory, one file for each account.
+//!
+//! The one exception to "a reader creates nothing there" is [`append`](crate::MailStore::append): the contract
+//! says a reader keeps its folders elsewhere, but a message that a reader makes has to be a file somewhere, and
+//! `list` finds files in `new` and nowhere else. It is written as the delivery writer writes: aside, under a
+//! name no reader takes for a message (`~append.<pid>.<n>.tmp`, in `new` rather than `tmp`, which is not ours),
+//! made durable, and then given a message name by a rename, so a file with a message name is whole. The name is
+//! `<seconds>.<nanoseconds>.<pid>.<counter>` with the pid of this process, so no name of the writer's
+//! is ever made. Folders are not directories: a message of any folder is a file of `new`, and any other reader
+//! of the delivery store sees an appended message as delivered mail.
 
 mod delivered;
 #[cfg(test)]
@@ -16,11 +24,12 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{Account, Flags, Folder, Listing, MailStore, Maildrop, Message, MessageId, StoreError};
-use delivered::Delivered;
+use delivered::{Delivered, Staged};
 use state::{Record, State, StateDir};
 
 /// Entries in the table of accounts above which the ones nobody uses are dropped.
@@ -64,6 +73,8 @@ struct Inner {
     accounts: Mutex<Table>,
     /// Accounts whose state is kept in memory without a held maildrop, at most [`IDLE_KEPT`].
     idle_kept: Arc<AtomicUsize>,
+    /// Counts the files this process makes in the delivery store: part of their names, and so unique.
+    made: AtomicU64,
 }
 
 /// The accounts in use, and when the table next looks for the ones that are not.
@@ -208,6 +219,7 @@ impl DirMailStore {
                 prunes: 0,
             }),
             idle_kept: Arc::new(AtomicUsize::new(0)),
+            made: AtomicU64::new(0),
         })))
     }
 }
@@ -345,6 +357,66 @@ impl Inner {
             more,
             present: true,
         })
+    }
+
+    /// A name for a new message of the delivery store that no record and no file has. `like` is the
+    /// `seconds.nanoseconds` of the name of a message this one is a copy of, which keeps its arrival time;
+    /// without it the time is now.
+    fn fresh_name(
+        &self,
+        state: &State,
+        directory: &Path,
+        like: Option<&str>,
+    ) -> Result<String, StoreError> {
+        let time = if let Some(like) = like {
+            like.to_owned()
+        } else {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default();
+            format!("{:012}.{:09}", now.as_secs(), now.subsec_nanos())
+        };
+        // Taken names are rare: another process of this number that died, or a file that stayed.
+        for _ in 0..1000 {
+            let counter = self.made.fetch_add(1, Ordering::Relaxed);
+            let name = format!("{time}.{}.{counter}", std::process::id());
+            if !state.has_file(&name) && Delivered::name_is_free(directory, &name)? {
+                return Ok(name);
+            }
+        }
+        Err(StoreError::Exhausted)
+    }
+
+    /// Room for one more message in the account: the state holds at most `max_messages` records. A record whose
+    /// message has gone does not count once a scan has dropped it.
+    fn make_room(&self, account: &Account, state: &mut State) -> Result<(), StoreError> {
+        if state.messages.len() >= self.limits.max_messages {
+            self.scan(account, state)?;
+            if state.messages.len() >= self.limits.max_messages {
+                return Err(StoreError::TooManyMessages);
+            }
+        }
+        Ok(())
+    }
+
+    /// Put a staged message into a folder: its record is saved first and the file takes its name after, so
+    /// that a crash between them leaves a record of a file that is not there, which the next scan drops, and
+    /// never a message in the store that the state does not know (a scan would give it to the inbox). The UID
+    /// is used up either way.
+    fn publish(
+        &self,
+        account: &Account,
+        cx: &mut Cx<'_>,
+        staged: Staged,
+        folder: usize,
+        flags: Flags,
+        like: Option<&str>,
+    ) -> Result<MessageId, StoreError> {
+        let name = self.fresh_name(cx.state, staged.directory(), like)?;
+        let id = cx.state.add_to(folder, name.clone(), flags)?;
+        self.state.save(account, cx.state)?;
+        staged.publish(&name)?;
+        Ok(id)
     }
 
     /// Delete messages of the inbox, for one who holds the lock (`holder`) or one who does not, and take them
@@ -492,6 +564,38 @@ impl MailStore for DirMailStore {
             // leaves the old name or the new, never both or neither.
             cx.state.folders[at].name = to.clone();
             Ok(((), true))
+        })
+    }
+
+    fn append(
+        &self,
+        account: &Account,
+        folder: &Folder,
+        flags: Flags,
+        data: &mut dyn Read,
+        max: usize,
+    ) -> Result<MessageId, StoreError> {
+        // A folder that is not there is known before the data is read.
+        self.0.with_state(account, |cx| {
+            cx.state.folder(folder)?;
+            Ok(((), false))
+        })?;
+        // The data is read with no lock held: a peer that is slow must not hold the account's other sessions.
+        let tag = self.0.made.fetch_add(1, Ordering::Relaxed);
+        let staged = self.0.store.stage(
+            account,
+            data,
+            u64::try_from(max).unwrap_or(u64::MAX),
+            true,
+            tag,
+        )?;
+        self.0.with_state(account, |cx| {
+            // The folder may have gone while the data was read. The staged file removes itself on an error.
+            let to = cx.state.folder(folder)?;
+            self.0.make_room(account, cx.state)?;
+            let id = self.0.publish(account, cx, staged, to, flags, None)?;
+            // Saved already, before the file took its name.
+            Ok((id, false))
         })
     }
 

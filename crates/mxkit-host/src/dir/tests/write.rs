@@ -2,6 +2,7 @@
 //! conditional expunge. Counts and hooks are per thread (see `probe`); nothing here waits on wall time.
 
 use super::*;
+use std::path::PathBuf;
 
 fn work() -> Folder {
     Folder::new("Work").unwrap()
@@ -55,6 +56,10 @@ fn the_defaults_of_the_new_methods_say_not_supported() {
     let store = Bare;
     assert_eq!(
         store.rename_folder(&ada(), &work(), &folder("Other")),
+        Err(StoreError::NotSupported)
+    );
+    assert_eq!(
+        store.append(&ada(), &work(), Flags::NONE, &mut std::io::empty(), 10),
         Err(StoreError::NotSupported)
     );
 }
@@ -158,4 +163,413 @@ fn a_folder_made_again_under_the_old_name_is_a_new_one() {
     for name in [Folder::inbox(), work(), folder("Older"), folder("Archive")] {
         assert!(seen.insert(store.list(&ada(), &name).unwrap().uid_validity));
     }
+}
+
+// ---- append -------------------------------------------------------------------------------------------------
+
+use std::io::{self, Cursor, Read};
+
+impl Dirs {
+    fn new_dir(&self, account: &Account) -> PathBuf {
+        self.base
+            .join("mail")
+            .join(account.domain())
+            .join(account.local())
+            .join("new")
+    }
+
+    /// The names in the account's `new`, sorted.
+    fn names(&self, account: &Account) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(self.new_dir(account))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+fn read_all(store: &DirMailStore, account: &Account, id: MessageId) -> Vec<u8> {
+    let mut out = Vec::new();
+    store
+        .open(account, id)
+        .unwrap()
+        .read_to_end(&mut out)
+        .unwrap();
+    out
+}
+
+fn drafts() -> Folder {
+    folder("Drafts")
+}
+
+/// A reader that says how much was asked of it, and fails after `fail_at` octets if told to.
+struct Counting {
+    left: usize,
+    asked: usize,
+    fail_at: Option<usize>,
+}
+
+impl Read for Counting {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.fail_at.is_some_and(|at| self.asked >= at) {
+            return Err(io::Error::new(io::ErrorKind::ConnectionReset, "gone"));
+        }
+        let n = buf.len().min(self.left);
+        buf[..n].fill(b'x');
+        self.left -= n;
+        self.asked += n;
+        Ok(n)
+    }
+}
+
+#[test]
+fn an_appended_message_is_listed_read_and_kept_with_its_flags() {
+    let dirs = Dirs::new("append");
+    dirs.deliver(&ada(), 2);
+    let store = dirs.open();
+    store.create_folder(&ada(), &drafts()).unwrap();
+    let before = store.list(&ada(), &drafts()).unwrap();
+    let flags = Flags::SEEN | Flags::DRAFT;
+
+    let counts = probe::counts();
+    let id = store
+        .append(
+            &ada(),
+            &drafts(),
+            flags,
+            &mut Cursor::new(b"Subject: hi\r\n\r\nbody\r\n"),
+            1000,
+        )
+        .unwrap();
+    let spent = probe::counts();
+    assert_eq!(spent.state_saves - counts.state_saves, 1);
+    assert_eq!(spent.state_reads, counts.state_reads);
+    assert!(
+        spent.syncs - counts.syncs <= 8,
+        "{spent:?} after {counts:?}"
+    );
+
+    let listing = store.list(&ada(), &drafts()).unwrap();
+    assert_eq!(listing.uid_validity, before.uid_validity);
+    assert_eq!(listing.uid_next, before.uid_next + 1);
+    assert_eq!(listing.messages.len(), 1);
+    let message = listing.messages[0];
+    assert_eq!(
+        (message.id, message.uid, message.flags, message.size),
+        (id, before.uid_next, flags, 21)
+    );
+    assert_eq!(read_all(&store, &ada(), id), b"Subject: hi\r\n\r\nbody\r\n");
+    // The inbox has only what was delivered.
+    assert_eq!(ids(&store, &ada()).len(), 2);
+
+    // The file has a name the delivery store's contract gives, and nothing else is left in the directory.
+    let names = dirs.names(&ada());
+    assert_eq!(names.len(), 3, "{names:?}");
+    assert!(
+        names
+            .iter()
+            .all(|n| super::super::delivered::is_message_name(n))
+    );
+    // The same after a restart: the name is one the state accepts.
+    drop(store);
+    let store = dirs.open();
+    assert_eq!(store.list(&ada(), &drafts()).unwrap().messages[0].id, id);
+    assert_eq!(read_all(&store, &ada(), id), b"Subject: hi\r\n\r\nbody\r\n");
+}
+
+#[test]
+fn an_account_that_has_had_no_mail_gets_its_directories_and_nothing_else() {
+    let dirs = Dirs::new("append-fresh");
+    let store = dirs.open();
+    let bob = Account::new("bob", "example.org").unwrap();
+    let id = store
+        .append(
+            &bob,
+            &Folder::inbox(),
+            Flags::NONE,
+            &mut Cursor::new(b"x"),
+            10,
+        )
+        .unwrap();
+    assert_eq!(read_all(&store, &bob, id), b"x");
+    let mailbox = dirs.base.join("mail/example.org/bob");
+    let entries: Vec<_> = fs::read_dir(&mailbox)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(entries, ["new"], "the writer's tmp is the writer's to make");
+    // Mail that arrives after goes on from there.
+    fs::write(mailbox.join("new/000000000001.000000000.7.0"), "late").unwrap();
+    assert_eq!(
+        store.list(&bob, &Folder::inbox()).unwrap().messages.len(),
+        2
+    );
+}
+
+#[test]
+fn a_message_over_the_bound_or_with_a_nul_is_refused_and_leaves_nothing() {
+    let dirs = Dirs::new("append-refuse");
+    dirs.deliver(&ada(), 1);
+    let store = dirs.open();
+    let before = dirs.names(&ada());
+    let append =
+        |data: &mut dyn Read, max| store.append(&ada(), &Folder::inbox(), Flags::NONE, data, max);
+
+    assert!(append(&mut Cursor::new(vec![b'x'; 100]), 100).is_ok());
+    assert_eq!(
+        append(&mut Cursor::new(vec![b'x'; 101]), 100),
+        Err(StoreError::TooLarge)
+    );
+    // The reader is not read past one octet more than the bound.
+    let mut endless = Counting {
+        left: usize::MAX,
+        asked: 0,
+        fail_at: None,
+    };
+    assert_eq!(append(&mut endless, 70_000), Err(StoreError::TooLarge));
+    assert!(endless.asked <= 70_001, "{}", endless.asked);
+    // A NUL in the first piece, and in a later one.
+    assert_eq!(
+        append(&mut Cursor::new(b"ab\0cd".to_vec()), 100),
+        Err(StoreError::InvalidMessage)
+    );
+    let mut late = vec![b'x'; 200_000];
+    late[150_000] = 0;
+    assert_eq!(
+        append(&mut Cursor::new(late), 1 << 20),
+        Err(StoreError::InvalidMessage)
+    );
+    // The reader failing is a failure of the store's, with nothing of the reader in it.
+    let mut broken = Counting {
+        left: 1000,
+        asked: 0,
+        fail_at: Some(10),
+    };
+    assert_eq!(
+        append(&mut broken, 5000),
+        Err(StoreError::Io(io::ErrorKind::ConnectionReset))
+    );
+    // An empty message is a message.
+    assert!(append(&mut Cursor::new(Vec::new()), 0).is_ok());
+
+    let listing = store.list(&ada(), &Folder::inbox()).unwrap();
+    assert_eq!(listing.messages.len(), 3);
+    assert_eq!(listing.uid_next, 4, "a refused message used a UID");
+    // Only the two that were taken, and what was delivered.
+    assert_eq!(dirs.names(&ada()).len(), before.len() + 2);
+}
+
+#[test]
+fn a_folder_that_is_missing_is_known_before_the_data_is_read() {
+    struct Untouched;
+    impl Read for Untouched {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            panic!("read");
+        }
+    }
+    let dirs = Dirs::new("append-nofolder");
+    let store = dirs.open();
+    assert_eq!(
+        store.append(&ada(), &drafts(), Flags::NONE, &mut Untouched, 10),
+        Err(StoreError::NoSuchFolder)
+    );
+    assert!(!dirs.new_dir(&ada()).exists(), "made a mailbox for nothing");
+}
+
+#[test]
+fn an_account_at_its_limit_takes_no_more_until_a_message_is_gone() {
+    let dirs = Dirs::new("append-limit");
+    dirs.deliver(&ada(), 2);
+    let limits = crate::Limits {
+        max_messages: 2,
+        max_folders: 10,
+    };
+    let store =
+        DirMailStore::with_limits(dirs.base.join("mail"), dirs.base.join("state"), limits).unwrap();
+    let ids = ids(&store, &ada());
+    let append = || {
+        store.append(
+            &ada(),
+            &Folder::inbox(),
+            Flags::NONE,
+            &mut Cursor::new(b"x"),
+            10,
+        )
+    };
+    assert_eq!(append(), Err(StoreError::TooManyMessages));
+    assert_eq!(dirs.names(&ada()).len(), 2);
+    store.remove(&ada(), ids[0]).unwrap();
+    assert!(append().is_ok());
+    assert_eq!(append(), Err(StoreError::TooManyMessages));
+}
+
+/// A crash is a failure at one step and nothing after it. Before the state is saved nothing was kept, not even
+/// a UID; the written file is not a message and goes with the error.
+#[test]
+fn a_failure_before_the_state_is_saved_leaves_no_trace() {
+    let dirs = Dirs::new("append-early");
+    dirs.deliver(&ada(), 1);
+    let store = dirs.open();
+    store.create_folder(&ada(), &drafts()).unwrap();
+    let before = store.list(&ada(), &drafts()).unwrap();
+    let names = dirs.names(&ada());
+
+    probe::fail_saves(true);
+    let failed = store.append(&ada(), &drafts(), Flags::NONE, &mut Cursor::new(b"x"), 10);
+    probe::fail_saves(false);
+    assert!(failed.is_err());
+    assert_eq!(dirs.names(&ada()), names);
+    drop(store);
+    let store = dirs.open();
+    assert_eq!(store.list(&ada(), &drafts()).unwrap(), before);
+    // The next one has the UID the failed one would have had: nothing was given out.
+    store
+        .append(&ada(), &drafts(), Flags::NONE, &mut Cursor::new(b"y"), 10)
+        .unwrap();
+    assert_eq!(
+        store.list(&ada(), &drafts()).unwrap().messages[0].uid,
+        before.uid_next
+    );
+}
+
+/// After the state is saved and before the file is a message: a record of a file that is not there, which the
+/// next scan drops, and a UID that is used up and never given again.
+#[test]
+fn a_failure_after_the_state_is_saved_burns_the_uid_and_shows_no_message() {
+    let dirs = Dirs::new("append-late");
+    let store = dirs.open();
+    store.create_folder(&ada(), &drafts()).unwrap();
+    let first = store
+        .append(&ada(), &drafts(), Flags::NONE, &mut Cursor::new(b"one"), 10)
+        .unwrap();
+    let before = store.list(&ada(), &drafts()).unwrap();
+
+    probe::fail_renames(true);
+    let failed = store.append(&ada(), &drafts(), Flags::NONE, &mut Cursor::new(b"two"), 10);
+    probe::fail_renames(false);
+    assert!(failed.is_err());
+    // No second message, no file besides the first, and no leftover of the write.
+    assert_eq!(dirs.names(&ada()).len(), 1, "{:?}", dirs.names(&ada()));
+    drop(store);
+
+    let store = dirs.open();
+    let listing = store.list(&ada(), &drafts()).unwrap();
+    assert_eq!(
+        listing.messages.iter().map(|m| m.id).collect::<Vec<_>>(),
+        [first]
+    );
+    assert_eq!(listing.uid_validity, before.uid_validity);
+    assert!(listing.uid_next > before.uid_next, "the UID was given back");
+    let third = store
+        .append(
+            &ada(),
+            &drafts(),
+            Flags::NONE,
+            &mut Cursor::new(b"three"),
+            10,
+        )
+        .unwrap();
+    let listing = store.list(&ada(), &drafts()).unwrap();
+    let uids: Vec<_> = listing.messages.iter().map(|m| m.uid).collect();
+    assert_eq!(uids, [1, 3], "a UID was repeated or moved");
+    assert_ne!(third, first);
+    assert_eq!(read_all(&store, &ada(), third), b"three");
+}
+
+/// What a crash leaves in `new` before the rename is a file no reader takes for a message, and the next write
+/// under that name replaces it.
+#[test]
+fn a_file_a_crash_left_aside_is_not_a_message_and_is_replaced() {
+    let dirs = Dirs::new("append-stale");
+    dirs.deliver(&ada(), 1);
+    let store = dirs.open();
+    let stale = dirs
+        .new_dir(&ada())
+        .join(format!("~append.{}.0.tmp", std::process::id()));
+    fs::write(&stale, "half a mess").unwrap();
+    assert_eq!(ids(&store, &ada()).len(), 1);
+    let id = store
+        .append(
+            &ada(),
+            &Folder::inbox(),
+            Flags::NONE,
+            &mut Cursor::new(b"whole"),
+            10,
+        )
+        .unwrap();
+    assert_eq!(read_all(&store, &ada(), id), b"whole");
+    assert!(!stale.exists());
+}
+
+/// The data is read with no lock held, so that a slow peer holds nobody else up; and while the state is
+/// changed the lock is held.
+#[test]
+fn the_data_is_read_without_the_accounts_lock() {
+    struct Probing<'a> {
+        store: &'a DirMailStore,
+        free: &'a std::cell::Cell<Option<bool>>,
+        done: bool,
+    }
+    impl Read for Probing<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.done {
+                return Ok(0);
+            }
+            self.done = true;
+            let slot = self.store.0.slot(&ada());
+            self.free.set(Some(slot.inner.try_lock().is_ok()));
+            buf[0] = b'x';
+            Ok(1)
+        }
+    }
+    let dirs = Dirs::new("append-lock");
+    let store = dirs.open();
+    let free = std::cell::Cell::new(None);
+    let mut reader = Probing {
+        store: &store,
+        free: &free,
+        done: false,
+    };
+    store
+        .append(&ada(), &Folder::inbox(), Flags::NONE, &mut reader, 10)
+        .unwrap();
+    assert_eq!(free.get(), Some(true), "the lock was held while reading");
+}
+
+#[test]
+fn appends_from_many_threads_give_every_message_a_name_an_identifier_and_a_uid_of_its_own() {
+    let dirs = Dirs::new("append-threads");
+    let store = dirs.open();
+    let mut handles = Vec::new();
+    for t in 0..4_u8 {
+        let store = store.clone();
+        handles.push(thread::spawn(move || {
+            (0..15_u8)
+                .map(|n| {
+                    store
+                        .append(
+                            &ada(),
+                            &Folder::inbox(),
+                            Flags::NONE,
+                            &mut Cursor::new(vec![t + 1, n + 1]),
+                            10,
+                        )
+                        .unwrap()
+                })
+                .collect::<Vec<_>>()
+        }));
+    }
+    let mut all: Vec<MessageId> = handles
+        .into_iter()
+        .flat_map(|h| h.join().unwrap())
+        .collect();
+    all.sort_by_key(|id| id.sequence);
+    all.dedup();
+    assert_eq!(all.len(), 60);
+    let listing = store.list(&ada(), &Folder::inbox()).unwrap();
+    let mut uids: Vec<_> = listing.messages.iter().map(|m| m.uid).collect();
+    uids.dedup();
+    assert_eq!(uids.len(), 60);
+    assert_eq!(dirs.names(&ada()).len(), 60);
 }
