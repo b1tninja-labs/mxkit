@@ -846,8 +846,8 @@ fn a_leftover_of_the_build_without_the_kernel_lock_does_not_block_this_one() {
 fn a_running_holder_of_the_older_lock_file_is_refused() {
     let scratch = Scratch::new();
     drop(scratch.open());
-    let stat = fs::read_to_string("/proc/self/stat").unwrap();
-    let start = stat[stat.rfind(')').unwrap() + 1..]
+    let proc_stat = fs::read_to_string("/proc/self/stat").unwrap();
+    let start = proc_stat[proc_stat.rfind(')').unwrap() + 1..]
         .split_whitespace()
         .nth(19)
         .unwrap()

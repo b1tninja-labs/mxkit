@@ -782,7 +782,7 @@ mod tests {
 
         let pid = std::process::id();
         for not_proof in [
-            "".to_owned(),
+            String::new(),
             "garbage".to_owned(),
             format!("{pid} -"),
             format!("{pid}"),
