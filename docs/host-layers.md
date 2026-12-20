@@ -144,6 +144,15 @@ pub trait MailStore: Send + Sync {
         -> Result<MessageId, StoreError>;
     fn expunge(&self, account: &Account, folder: &Folder, only: Option<&[MessageId]>)
         -> Result<Vec<MessageId>, StoreError>;
+    // Folder-scoped variants, likewise defaulting to NotSupported (see "A view that is stale" below).
+    fn open_in(&self, account: &Account, folder: &Folder, id: MessageId) -> Result<Box<dyn Read + Send>, StoreError>;
+    fn update_flags_in(&self, account: &Account, folder: &Folder, id: MessageId, add: Flags, remove: Flags)
+        -> Result<Flags, StoreError>;
+    fn update_flags_many_in(&self, account: &Account, folder: &Folder, changes: &[(MessageId, Flags, Flags)])
+        -> Result<Vec<Result<Flags, StoreError>>, StoreError>;
+    fn move_to_from(&self, account: &Account, from: &Folder, id: MessageId, to: &Folder) -> Result<u32, StoreError>;
+    fn copy_to_from(&self, account: &Account, from: &Folder, id: MessageId, to: &Folder)
+        -> Result<MessageId, StoreError>;
     fn lock_maildrop(&self, account: &Account) -> Result<Box<dyn Maildrop>, StoreError>;
 }
 ```
@@ -292,6 +301,19 @@ What building it changed in the proposal:
   message whose `\Deleted` another session cleared in between; this cannot. One state save, one directory sync,
   files first and state after, as for `remove_many`. The holder of the maildrop may name any folder; others get
   `Locked` for the inbox while it is held.
+- **A view that is stale.** `open`, `update_flags`, `update_flags_many`, `move_to` and `copy_to` find a message by
+  its identifier alone, and an identifier follows the message into whatever folder it is in now. A session that
+  listed a folder, and whose message another session has since moved, would copy, flag, read or move a message of
+  another folder, where IMAP would have the session told that the message is gone (an EXPUNGE response, RFC 9051
+  section 7.5.1). The scoped
+  variants `open_in`, `update_flags_in`, `update_flags_many_in`, `move_to_from` and `copy_to_from` take the folder the
+  caller means and answer `NoSuchMessage` unless the message is in it, the check made under the account's lock that
+  does the work, so no mover can come between. A folder that does not exist is `NoSuchFolder`, which for a session
+  is "the selected folder is gone"; in a batch (`update_flags_many_in`) it fails the whole batch before anything
+  changes, while a message of another folder fails alone. The cost is that of the unscoped call. The defaults answer
+  `NotSupported` and never fall back to the unscoped call: a `list` followed by it is the race again. The unscoped
+  calls stay for callers that hold no folder (POP3, a webmail that goes by identifier); an IMAP session should use
+  the scoped ones. Not scoped: `remove` (a POP3 call) and `expunge` (which already takes the folder).
 - **Restoring the state directory from a backup** takes the counters back, and identifiers given out since are given
   again. The store cannot see that.
 

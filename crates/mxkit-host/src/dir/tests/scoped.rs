@@ -350,13 +350,241 @@ fn the_check_and_the_change_are_one_step_under_the_lock() {
         assert_eq!(*blocked.lock().unwrap(), Some(true), "{kind}");
         let handle = mover.lock().unwrap().take().unwrap();
         handle.join().unwrap();
-        let moved = store.list(&a, &work()).unwrap();
-        let record = moved.messages.iter().find(|m| m.id == target).unwrap();
+        let after = store.list(&a, &work()).unwrap();
+        let record = after.messages.iter().find(|m| m.id == target).unwrap();
         let want = if kind == "open" {
             Flags::NONE
         } else {
             Flags::DELETED
         };
         assert_eq!(record.flags, want, "{kind}");
+    }
+}
+
+fn mail_folder(name: &str) -> Folder {
+    Folder::new(name).unwrap()
+}
+
+#[test]
+fn moving_and_copying_from_the_right_folder_cost_what_the_unscoped_calls_cost() {
+    let (_dirs, store, a, ids) = set_up("scopedxfer");
+    let (inbox, w, other) = (Folder::inbox(), work(), mail_folder("Other"));
+    store.create_folder(&a, &other).unwrap();
+    store
+        .update_flags(&a, ids[1], Flags::SEEN | Flags::FLAGGED, Flags::NONE)
+        .unwrap();
+
+    // move: one save each, and the same UIDs in the same order.
+    let before = probe::counts();
+    let plain = store.move_to(&a, ids[1], &other).unwrap();
+    let mid = probe::counts();
+    let scoped = store.move_to_from(&a, &inbox, ids[2], &other).unwrap();
+    let end = probe::counts();
+    assert_eq!((plain, scoped), (1, 2));
+    assert_eq!(mid.state_saves - before.state_saves, 1);
+    assert_eq!(end.state_saves - mid.state_saves, 1);
+    assert_eq!(end.state_reads, mid.state_reads);
+    assert_eq!(end.syncs - mid.syncs, mid.syncs - before.syncs);
+    // To the folder it is in: its UID, no save.
+    assert_eq!(store.move_to_from(&a, &other, ids[2], &other).unwrap(), 2);
+    assert_eq!(probe::counts().state_saves, end.state_saves);
+    let listing = store.list(&a, &other).unwrap();
+    assert_eq!(listing.messages.len(), 2);
+    assert_eq!(listing.messages[0].flags, Flags::SEEN | Flags::FLAGGED);
+
+    // copy: one save each, a copy of its own with the flags and arrival of the original.
+    let original = listing.messages[0];
+    let before = probe::counts();
+    let one = store.copy_to(&a, ids[1], &w).unwrap();
+    let mid = probe::counts();
+    let two = store.copy_to_from(&a, &other, ids[1], &w).unwrap();
+    let end = probe::counts();
+    assert_eq!(mid.state_saves - before.state_saves, 1);
+    assert_eq!(end.state_saves - mid.state_saves, 1);
+    assert_eq!(end.state_reads, mid.state_reads);
+    assert_eq!(end.syncs - mid.syncs, mid.syncs - before.syncs);
+    let there = store.list(&a, &w).unwrap();
+    let (c1, c2) = (
+        there.messages.iter().find(|m| m.id == one).unwrap(),
+        there.messages.iter().find(|m| m.id == two).unwrap(),
+    );
+    assert_ne!(one, two);
+    assert_eq!(
+        (c1.flags, c1.size, c1.arrived),
+        (c2.flags, c2.size, c2.arrived)
+    );
+    assert_eq!(c2.flags, original.flags);
+    assert_eq!(c2.arrived, original.arrived);
+    assert_eq!(c2.uid, c1.uid + 1);
+    assert_eq!(
+        read_all(store.open(&a, two).unwrap()),
+        read_all(store.open(&a, ids[1]).unwrap())
+    );
+    // The original stays where it was.
+    assert!(
+        store
+            .list(&a, &other)
+            .unwrap()
+            .messages
+            .iter()
+            .any(|m| m.id == ids[1])
+    );
+}
+
+#[test]
+fn a_held_inbox_is_not_moved_out_by_the_scoped_call_either() {
+    let (_dirs, store, a, ids) = set_up("scopedheld");
+    let _lock = store.lock_maildrop(&a).unwrap();
+    assert_eq!(
+        store.move_to_from(&a, &Folder::inbox(), ids[1], &work()),
+        Err(StoreError::Locked)
+    );
+    // A copy leaves the original, and is allowed.
+    store
+        .copy_to_from(&a, &Folder::inbox(), ids[1], &work())
+        .unwrap();
+}
+
+#[test]
+fn a_move_or_copy_from_the_wrong_folder_is_refused_and_nothing_changes() {
+    let (dirs, store, a, ids) = set_up("scopedxwrong");
+    let (inbox, w, other) = (Folder::inbox(), work(), mail_folder("Other"));
+    store.create_folder(&a, &other).unwrap();
+    // ids[0] is in Work, ids[1] and ids[2] in the inbox.
+    let mail = tree(&dirs.base.join("mail"));
+    let state = tree(&dirs.base.join("state"));
+    let listings = [&inbox, &w, &other].map(|f| store.list(&a, f).unwrap());
+    let before = probe::counts();
+
+    assert_eq!(
+        store.move_to_from(&a, &inbox, ids[0], &other),
+        Err(StoreError::NoSuchMessage)
+    );
+    assert_eq!(
+        store.move_to_from(&a, &w, ids[1], &other),
+        Err(StoreError::NoSuchMessage)
+    );
+    // Moving to the folder it is in does not make the wrong folder right.
+    assert_eq!(
+        store.move_to_from(&a, &inbox, ids[0], &w),
+        Err(StoreError::NoSuchMessage)
+    );
+    assert!(matches!(
+        store.copy_to_from(&a, &inbox, ids[0], &other),
+        Err(StoreError::NoSuchMessage)
+    ));
+    assert!(matches!(
+        store.copy_to_from(&a, &w, ids[1], &other),
+        Err(StoreError::NoSuchMessage)
+    ));
+    // A folder that is not there, either side.
+    let nowhere = mail_folder("Nowhere");
+    assert_eq!(
+        store.move_to_from(&a, &nowhere, ids[1], &other),
+        Err(StoreError::NoSuchFolder)
+    );
+    assert_eq!(
+        store.move_to_from(&a, &inbox, ids[1], &nowhere),
+        Err(StoreError::NoSuchFolder)
+    );
+    assert!(matches!(
+        store.copy_to_from(&a, &nowhere, ids[1], &other),
+        Err(StoreError::NoSuchFolder)
+    ));
+    assert!(matches!(
+        store.copy_to_from(&a, &inbox, ids[1], &nowhere),
+        Err(StoreError::NoSuchFolder)
+    ));
+
+    let spent = probe::counts();
+    assert_eq!(spent.state_saves, before.state_saves);
+    assert_eq!(spent.syncs, before.syncs);
+    assert_eq!(
+        [&inbox, &w, &other].map(|f| store.list(&a, f).unwrap()),
+        listings
+    );
+    assert_eq!(tree(&dirs.base.join("mail")), mail);
+    assert_eq!(tree(&dirs.base.join("state")), state);
+}
+
+/// As the race above, for move and copy: the message has been moved to `Work` between the caller's listing and
+/// its call, and the call must neither move it on to `Other` nor copy it there.
+#[test]
+fn a_message_moved_between_the_listing_and_the_move_or_copy_is_left_alone() {
+    for (n, kind) in ["move", "copy"].into_iter().enumerate() {
+        let tag = format!("scopedxrace{n}");
+        let (dirs, store, a, ids) = set_up(&tag);
+        let (inbox, w, other) = (Folder::inbox(), work(), mail_folder("Other"));
+        store.create_folder(&a, &other).unwrap();
+        let target = store.list(&a, &inbox).unwrap().messages[0].id;
+        assert_eq!(target, ids[1]);
+        {
+            let (store, a) = (store.clone(), a.clone());
+            let fired = Arc::new(Mutex::new(false));
+            probe::on_scoped(&tag, Scoped::Entry, move || {
+                let mut fired = fired.lock().unwrap();
+                if !*fired {
+                    *fired = true;
+                    let (store, a) = (store.clone(), a.clone());
+                    thread::spawn(move || store.move_to(&a, target, &work()).unwrap())
+                        .join()
+                        .unwrap();
+                }
+            });
+        }
+        let files = tree(&dirs.base.join("mail"));
+        let saves = probe::counts().state_saves;
+        let answer = if kind == "move" {
+            store.move_to_from(&a, &inbox, target, &other).map(|_| ())
+        } else {
+            store.copy_to_from(&a, &inbox, target, &other).map(|_| ())
+        };
+        assert_eq!(answer, Err(StoreError::NoSuchMessage), "{kind}");
+        assert_eq!(probe::counts().state_saves, saves, "{kind}");
+        assert_eq!(tree(&dirs.base.join("mail")), files, "{kind}");
+        assert_eq!(store.list(&a, &other).unwrap().messages.len(), 0);
+        let there = store.list(&a, &w).unwrap();
+        assert!(there.messages.iter().any(|m| m.id == target));
+        assert_eq!(there.messages.len(), 2);
+    }
+}
+
+#[test]
+fn the_check_and_the_move_or_copy_are_one_step_under_the_lock() {
+    for (n, kind) in ["move", "copy"].into_iter().enumerate() {
+        let tag = format!("scopedxlock{n}");
+        let (_dirs, store, a, ids) = set_up(&tag);
+        let (inbox, w, other) = (Folder::inbox(), work(), mail_folder("Other"));
+        store.create_folder(&a, &other).unwrap();
+        let target = ids[1];
+        let mover = Arc::new(Mutex::new(None));
+        let blocked = Arc::new(Mutex::new(None));
+        {
+            let (store, a) = (store.clone(), a.clone());
+            let (mover, blocked) = (Arc::clone(&mover), Arc::clone(&blocked));
+            probe::on_scoped(&tag, Scoped::Checked, move || {
+                let handle = {
+                    let (store, a) = (store.clone(), a.clone());
+                    thread::spawn(move || store.move_to(&a, target, &work()).unwrap())
+                };
+                *blocked.lock().unwrap() = Some(store.0.slot(&a).inner.try_lock().is_err());
+                *mover.lock().unwrap() = Some(handle);
+            });
+        }
+        if kind == "move" {
+            store.move_to_from(&a, &inbox, target, &other).unwrap();
+        } else {
+            store.copy_to_from(&a, &inbox, target, &other).unwrap();
+        }
+        assert_eq!(*blocked.lock().unwrap(), Some(true), "{kind}");
+        let handle = mover.lock().unwrap().take().unwrap();
+        handle.join().unwrap();
+        // The call acted on the message while it was in the inbox; the mover came after it.
+        // A move took it to Other first and the mover then took it on to Work; a copy is in Other, and the
+        // mover moved the original.
+        let in_other = store.list(&a, &other).unwrap().messages.len();
+        assert_eq!(in_other, usize::from(kind == "copy"), "{kind}");
+        let in_work = store.list(&a, &w).unwrap().messages;
+        assert!(in_work.iter().any(|m| m.id == target), "{kind}");
     }
 }

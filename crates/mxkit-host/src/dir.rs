@@ -1006,6 +1006,71 @@ impl MailStore for DirMailStore {
         })
     }
 
+    fn move_to_from(
+        &self,
+        account: &Account,
+        from: &Folder,
+        id: MessageId,
+        to: &Folder,
+    ) -> Result<u32, StoreError> {
+        #[cfg(test)]
+        probe::at_scoped(account.local(), probe::Scoped::Entry);
+        self.0.with_state(account, |cx| {
+            let at = cx.state.find_in(from, id)?;
+            let to = cx.state.folder(to)?;
+            #[cfg(test)]
+            probe::at_scoped(account.local(), probe::Scoped::Checked);
+            let source = cx.state.messages[at].folder;
+            if source == cx.state.folders[to].validity {
+                return Ok((cx.state.messages[at].uid, false));
+            }
+            if source == cx.state.inbox_validity() && cx.held {
+                return Err(StoreError::Locked);
+            }
+            let uid = cx.state.next_uid(to)?;
+            cx.state.messages[at].folder = cx.state.folders[to].validity;
+            cx.state.messages[at].uid = uid;
+            Ok((uid, true))
+        })
+    }
+
+    fn copy_to_from(
+        &self,
+        account: &Account,
+        from: &Folder,
+        id: MessageId,
+        to: &Folder,
+    ) -> Result<MessageId, StoreError> {
+        #[cfg(test)]
+        probe::at_scoped(account.local(), probe::Scoped::Entry);
+        let tag = self.0.made.fetch_add(1, Ordering::Relaxed);
+        // As `copy_to`: made under the account's lock, and the source is looked for in `from` there.
+        self.0.with_state(account, |cx| {
+            cx.state.find_in(from, id)?;
+            let to = cx.state.folder(to)?;
+            #[cfg(test)]
+            probe::at_scoped(account.local(), probe::Scoped::Checked);
+            self.0.make_room(account, cx.state)?;
+            // Again: a scan that makes room drops records, and moves the others.
+            let at = cx.state.find_in(from, id)?;
+            let (file, flags) = {
+                let record = &cx.state.messages[at];
+                (record.file.clone(), record.flags)
+            };
+            let mut source = self.0.store.read(account, &file, !*cx.names_checked)?;
+            *cx.names_checked = true;
+            let size = source.metadata()?.len();
+            let sweep = self.0.sweep_due(account);
+            let staged = self
+                .0
+                .store
+                .stage(account, &mut source, size, false, tag, sweep)?;
+            let arrived = file.rsplitn(3, '.').nth(2);
+            let copy = self.0.publish(account, cx, staged, to, flags, arrived)?;
+            Ok((copy, false))
+        })
+    }
+
     fn remove(&self, account: &Account, id: MessageId) -> Result<(), StoreError> {
         self.0.delete_many(account, &[id], false)
     }
