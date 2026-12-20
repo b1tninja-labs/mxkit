@@ -223,7 +223,20 @@ What building it changed in the proposal:
   writer's modes; `tmp` is the writer's to make). The state is saved before the rename, not after: a crash between
   leaves a record of a file that is not there, which the next scan drops, and the UID is used; the other order
   would leave a message that the next scan gives to the inbox with a new UID, in the wrong folder and again when
-  the client retries. A crash before the save leaves a `~append.*` file that every reader ignores. The random part comes from
+  the client retries. A crash before the save leaves a `~append.*` file that every reader ignores, and that nothing else removes: the
+  first write to an account after the store opens, and then one in five minutes, removes the regular files named
+  `~append.*.tmp` in its `new` that were last written more than an hour before (by the store's clock; a write
+  under way has a file written a moment ago, and a file of another name, a directory or a link is not touched),
+  and a failure to list or remove is no failure of the write. **Bytes**: `append` keeps at most
+  `MAX_APPEND_BYTES` (256 MiB), whatever `max` the caller passes (`usize::MAX` is clamped, and more is `TooLarge`),
+  so one call cannot fill the delivery store's disk; there is no quota across calls, and a caller that accepts
+  literals from users bounds the account itself. `copy_to` reads no more than the original's size. A reader that
+  answers `Interrupted` more than 100 times in a row is `Io(Interrupted)`, and one that says it read more than
+  it was given room for is `Io(InvalidData)`; neither hangs or panics. **Trust**: the path of the delivery store is
+  checked component by component and then used, so someone with write access to the store (the group that
+  `smtpkit` gives 0770) can swap a directory for a link between the two; closing it needs `openat` and
+  `O_NOFOLLOW`, which need `unsafe` or a dependency. The store's group is trusted, and an account that has had no
+  mail gets its directories from `append`, so the caller authenticates the account first. The random part comes from
   `std`'s per-process hasher keys, the time, the pid, a counter and the address of a fresh allocation, hashed; the
   file is made with `create_new` and a name that exists is never removed or written through (it may be another
   store's live file: two stores with state directories of their own over one delivery store both count from 0,

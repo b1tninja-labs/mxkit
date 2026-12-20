@@ -392,6 +392,12 @@ pub trait MailStore: Send + Sync {
     /// A message with a NUL octet is refused as well: IMAP's plain literal cannot carry one (RFC 9051
     /// section 9, `CHAR8`), and what a reader cannot send back must not be kept.
     ///
+    /// The caller bounds `max`: a store may take less than it says, never more (a [`DirMailStore`](crate::DirMailStore)
+    /// takes at most [`MAX_APPEND_BYTES`](crate::MAX_APPEND_BYTES), whatever `max` is, and refuses more as
+    /// [`StoreError::TooLarge`]). A reader that is interrupted without end, or that says it gave more than it
+    /// was given room for, is an error and not a hang or a panic. The caller must also have authenticated the
+    /// account: an account that has had no mail gets its directories here.
+    ///
     /// All or nothing, and nothing partial is ever visible: the data is written aside, made durable and
     /// only then made a message. An error from `data` leaves the account as it was.
     ///

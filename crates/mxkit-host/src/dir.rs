@@ -30,7 +30,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::{Account, Flags, Folder, Listing, MailStore, Maildrop, Message, MessageId, StoreError};
 use delivered::{Delivered, Staged};
@@ -45,6 +45,12 @@ const IDLE_KEPT: usize = 8;
 
 /// The most messages of one account a store can be told to list.
 pub const MAX_MESSAGES_CEILING: usize = 200_000;
+
+/// The most octets `append` keeps of one message, whatever `max` the caller gives: a caller that passes
+/// `usize::MAX`, or a peer that never stops, cannot fill the delivery store's disk with one call. A message
+/// longer than this is [`StoreError::TooLarge`]. 256 MiB, which is more than the largest message a mail
+/// server commonly takes.
+pub const MAX_APPEND_BYTES: usize = 256 << 20;
 
 /// The most folders of one account a store can be told to keep, the inbox included.
 const MAX_FOLDERS_CEILING: usize = 1000;
@@ -79,7 +85,18 @@ struct Inner {
     idle_kept: Arc<AtomicUsize>,
     /// Counts the files this process makes in the delivery store: part of their names, and so unique.
     made: AtomicU64,
+    /// The most octets one `append` keeps; [`MAX_APPEND_BYTES`] unless a test says otherwise.
+    append_cap: AtomicU64,
+    /// When each account's `new` was last swept of the staged files a crash left. Cleared when it grows large:
+    /// a sweep that is done again is only a little work.
+    swept: Mutex<HashMap<Account, SystemTime>>,
 }
+
+/// How long after a sweep of an account's `new` the next one may be.
+const SWEEP_EVERY: Duration = Duration::from_secs(300);
+
+/// Accounts whose last sweep is remembered.
+const SWEPT_KEPT: usize = 1024;
 
 /// The accounts in use, and when the table next looks for the ones that are not.
 struct Table {
@@ -224,6 +241,8 @@ impl DirMailStore {
             }),
             idle_kept: Arc::new(AtomicUsize::new(0)),
             made: AtomicU64::new(0),
+            append_cap: AtomicU64::new(MAX_APPEND_BYTES as u64),
+            swept: Mutex::new(HashMap::new()),
         })))
     }
 }
@@ -293,6 +312,32 @@ struct Scan {
 }
 
 impl Inner {
+    /// The time by the clock the sweeps go by.
+    fn now() -> SystemTime {
+        #[cfg(test)]
+        return SystemTime::now() + probe::clock_skew();
+        #[cfg(not(test))]
+        SystemTime::now()
+    }
+
+    /// The time to sweep the account's `new` at, if a sweep is due: the first write of the account since this
+    /// store opened, and then one in [`SWEEP_EVERY`].
+    fn sweep_due(&self, account: &Account) -> Option<SystemTime> {
+        let now = Self::now();
+        let mut swept = self.swept.lock().unwrap_or_else(PoisonError::into_inner);
+        if swept
+            .get(account)
+            .is_some_and(|&last| now.duration_since(last).is_ok_and(|ago| ago < SWEEP_EVERY))
+        {
+            return None;
+        }
+        if swept.len() >= SWEPT_KEPT {
+            swept.clear();
+        }
+        swept.insert(account.clone(), now);
+        Some(now)
+    }
+
     /// The account's entry, made if there is none.
     fn slot(&self, account: &Account) -> Arc<Slot> {
         // Nothing here changes in more than one step that a panic could cut.
@@ -731,13 +776,11 @@ impl MailStore for DirMailStore {
         })?;
         // The data is read with no lock held: a peer that is slow must not hold the account's other sessions.
         let tag = self.0.made.fetch_add(1, Ordering::Relaxed);
-        let staged = self.0.store.stage(
-            account,
-            data,
-            u64::try_from(max).unwrap_or(u64::MAX),
-            true,
-            tag,
-        )?;
+        let max = u64::try_from(max)
+            .unwrap_or(u64::MAX)
+            .min(self.0.append_cap.load(Ordering::Relaxed));
+        let sweep = self.0.sweep_due(account);
+        let staged = self.0.store.stage(account, data, max, true, tag, sweep)?;
         self.0.with_state(account, |cx| {
             // The folder may have gone while the data was read. The staged file removes itself on an error.
             let to = cx.state.folder(folder)?;
@@ -770,10 +813,13 @@ impl MailStore for DirMailStore {
             };
             let mut source = self.0.store.read(account, &file, !*cx.names_checked)?;
             *cx.names_checked = true;
+            // The copy is as long as the original is: no more is read.
+            let size = source.metadata()?.len();
+            let sweep = self.0.sweep_due(account);
             let staged = self
                 .0
                 .store
-                .stage(account, &mut source, u64::MAX, false, tag)?;
+                .stage(account, &mut source, size, false, tag, sweep)?;
             // The copy arrived when the original did.
             let arrived = file.rsplitn(3, '.').nth(2);
             let copy = self.0.publish(account, cx, staged, to, flags, arrived)?;

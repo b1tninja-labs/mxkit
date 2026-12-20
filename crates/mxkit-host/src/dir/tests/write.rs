@@ -5,6 +5,7 @@ use super::*;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 fn work() -> Folder {
     Folder::new("Work").unwrap()
@@ -760,6 +761,191 @@ fn the_corrupt_state_error_names_the_file() {
     assert!(text.contains("`state`"), "{text}");
     // Only the name of the file: no directory, account or domain.
     assert!(!text.contains(['/', '\\']), "{text}");
+}
+
+/// The staged files that a crash left are cleared when the account is next written, once they are old; one that
+/// is young may be a write that is under way, and nothing else of the directory is touched.
+#[test]
+fn old_staged_files_are_swept_when_the_account_is_written_to() {
+    let dirs = Dirs::new("append-sweep");
+    dirs.deliver(&ada(), 1);
+    let store = dirs.open();
+    let new = dirs.new_dir(&ada());
+    let age = |name: &str, by: Duration| {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(new.join(name))
+            .unwrap();
+        file.set_modified(SystemTime::now() - by).unwrap();
+    };
+    for name in ["~append.1.old.tmp", "~append.1.young.tmp", "~other.tmp"] {
+        fs::write(new.join(name), "x").unwrap();
+    }
+    age("~append.1.old.tmp", Duration::from_secs(2 * 3600));
+    age("~other.tmp", Duration::from_secs(2 * 3600));
+    age("~append.1.young.tmp", Duration::from_secs(60));
+    // A directory of that name is not a staged file.
+    fs::create_dir(new.join("~append.1.dir.tmp")).unwrap();
+
+    store
+        .append(
+            &ada(),
+            &Folder::inbox(),
+            Flags::NONE,
+            &mut Cursor::new(b"x"),
+            10,
+        )
+        .unwrap();
+    assert!(!new.join("~append.1.old.tmp").exists());
+    for kept in ["~append.1.young.tmp", "~other.tmp", "~append.1.dir.tmp"] {
+        assert!(new.join(kept).exists(), "{kept}");
+    }
+    assert_eq!(ids(&store, &ada()).len(), 2);
+
+    // Not on every write: a second sweep waits.
+    fs::write(new.join("~append.2.old.tmp"), "x").unwrap();
+    age("~append.2.old.tmp", Duration::from_secs(2 * 3600));
+    let append = || {
+        store
+            .append(
+                &ada(),
+                &Folder::inbox(),
+                Flags::NONE,
+                &mut Cursor::new(b"x"),
+                10,
+            )
+            .unwrap()
+    };
+    append();
+    assert!(new.join("~append.2.old.tmp").exists());
+    // And when the time comes, the young one has become old too, by the store's clock.
+    probe::skew_clock(Duration::from_secs(2 * 3600));
+    append();
+    probe::skew_clock(Duration::ZERO);
+    assert!(!new.join("~append.2.old.tmp").exists());
+    assert!(!new.join("~append.1.young.tmp").exists());
+    assert!(new.join("~other.tmp").exists());
+    // A copy sweeps as well.
+    fs::write(new.join("~append.3.old.tmp"), "x").unwrap();
+    age("~append.3.old.tmp", Duration::from_secs(2 * 3600));
+    probe::skew_clock(Duration::from_secs(4 * 3600));
+    let source = ids(&store, &ada())[0];
+    store.copy_to(&ada(), source, &Folder::inbox()).unwrap();
+    probe::skew_clock(Duration::ZERO);
+    assert!(!new.join("~append.3.old.tmp").exists());
+}
+
+/// However large a `max` the caller gives, no more than the store's own bound is kept.
+#[test]
+fn append_keeps_no_more_than_the_stores_own_bound() {
+    let dirs = Dirs::new("append-cap");
+    let store = dirs.open();
+    assert_eq!(
+        store
+            .0
+            .append_cap
+            .load(std::sync::atomic::Ordering::Relaxed),
+        crate::MAX_APPEND_BYTES as u64
+    );
+    assert_eq!(crate::MAX_APPEND_BYTES, 256 << 20);
+    store
+        .0
+        .append_cap
+        .store(100, std::sync::atomic::Ordering::Relaxed);
+    let append = |len: usize| {
+        store.append(
+            &ada(),
+            &Folder::inbox(),
+            Flags::NONE,
+            &mut Cursor::new(vec![b'x'; len]),
+            usize::MAX,
+        )
+    };
+    assert!(append(100).is_ok());
+    assert_eq!(append(101), Err(StoreError::TooLarge));
+    let mut endless = Counting {
+        left: usize::MAX,
+        asked: 0,
+        fail_at: None,
+    };
+    assert_eq!(
+        store.append(
+            &ada(),
+            &Folder::inbox(),
+            Flags::NONE,
+            &mut endless,
+            usize::MAX
+        ),
+        Err(StoreError::TooLarge)
+    );
+    assert!(endless.asked <= 101, "{}", endless.asked);
+    assert_eq!(dirs.names(&ada()).len(), 1, "{:?}", dirs.names(&ada()));
+}
+
+/// A copy is no longer than its original, so no more than that is read.
+#[test]
+fn a_copy_is_bounded_by_the_size_of_its_original() {
+    let dirs = Dirs::new("copy-size");
+    dirs.deliver(&ada(), 1);
+    let store = dirs.open();
+    let source = ids(&store, &ada())[0];
+    store.copy_to(&ada(), source, &Folder::inbox()).unwrap();
+    assert_eq!(probe::last_stage_max(), "message 0\r\n".len() as u64);
+}
+
+/// A reader that is interrupted without end is an error, not a loop; one that says it gave more than it was
+/// given room for is an error, not a panic or a longer file. Nothing is left, and the store works after.
+#[test]
+fn a_reader_that_misbehaves_is_an_error() {
+    struct Interrupting(u32);
+    impl Read for Interrupting {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            self.0 += 1;
+            Err(io::ErrorKind::Interrupted.into())
+        }
+    }
+    struct Liar;
+    impl Read for Liar {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            Ok(buf.len() + 1)
+        }
+    }
+    struct Now(u8);
+    impl Read for Now {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.0 += 1;
+            match self.0 {
+                1..=3 => Err(io::ErrorKind::Interrupted.into()),
+                4 => {
+                    buf[0] = b'y';
+                    Ok(1)
+                }
+                _ => Ok(0),
+            }
+        }
+    }
+    let dirs = Dirs::new("append-reader");
+    let store = dirs.open();
+    let append =
+        |data: &mut dyn Read| store.append(&ada(), &Folder::inbox(), Flags::NONE, data, 1000);
+    let mut interrupting = Interrupting(0);
+    assert_eq!(
+        append(&mut interrupting),
+        Err(StoreError::Io(io::ErrorKind::Interrupted))
+    );
+    assert!(
+        interrupting.0 > 1 && interrupting.0 < 10_000,
+        "{}",
+        interrupting.0
+    );
+    assert_eq!(
+        append(&mut Liar),
+        Err(StoreError::Io(io::ErrorKind::InvalidData))
+    );
+    // An interruption now and then is not an error.
+    let id = append(&mut Now(0)).unwrap();
+    assert_eq!(read_all(&store, &ada(), id), b"y");
+    assert_eq!(dirs.names(&ada()).len(), 1, "{:?}", dirs.names(&ada()));
 }
 
 /// What a crash leaves in `new` before the rename is a file no reader takes for a message. A write never

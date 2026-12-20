@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Counts {
@@ -29,6 +30,8 @@ thread_local! {
     static FAIL_RENAMES: Cell<bool> = const { Cell::new(false) };
     static STAGING_NAME: Cell<Option<&'static str>> = const { Cell::new(None) };
     static PUBLISH_WINDOW: RefCell<Option<PublishHook>> = const { RefCell::new(None) };
+    static STAGE_MAX: Cell<u64> = const { Cell::new(0) };
+    static CLOCK_SKEW: Cell<Duration> = const { Cell::new(Duration::ZERO) };
     static FAIL_POST_RENAME: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -181,4 +184,22 @@ pub(super) fn at_publish_window(target: &Path) {
     if let Some(hook) = hook {
         hook(target);
     }
+}
+
+/// Note the bound of the last file staged on this thread.
+pub(super) fn note_stage_max(max: u64) {
+    STAGE_MAX.with(|m| m.set(max));
+}
+
+pub(super) fn last_stage_max() -> u64 {
+    STAGE_MAX.with(Cell::get)
+}
+
+/// Let the store's clock on this thread be this much ahead of the system's.
+pub(super) fn skew_clock(by: Duration) {
+    CLOCK_SKEW.with(|c| c.set(by));
+}
+
+pub(super) fn clock_skew() -> Duration {
+    CLOCK_SKEW.with(Cell::get)
 }

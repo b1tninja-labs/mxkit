@@ -12,6 +12,46 @@ use crate::{Account, StoreError};
 /// Longer than any name the writer makes.
 const MAX_NAME: usize = 255;
 
+/// Staged files (`~append.*.tmp`) older than this are taken for a crash's leftovers and removed.
+pub(super) const STALE_AFTER: Duration = Duration::from_secs(3600);
+
+/// How many times in a row a reader may answer `Interrupted` before it is given up on.
+const MAX_INTERRUPTS: u32 = 100;
+
+/// Remove the staged files of `directory` that were last written more than `older_than` before `now`: a file
+/// of the name `~append.*.tmp`, regular, not a link. No reader takes such a name for a message, so only this
+/// crate can clear them, and a write that is under way has a file that was written a moment ago. Returns how
+/// many went.
+fn sweep_stale(directory: &Path, now: SystemTime, older_than: Duration) -> io::Result<usize> {
+    let mut removed = 0;
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name
+            .strip_prefix("~append.")
+            .is_none_or(|rest| rest.strip_suffix(".tmp").is_none())
+        {
+            continue;
+        }
+        // Neither call follows a link.
+        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
+            continue;
+        };
+        let old = now
+            .duration_since(modified)
+            .is_ok_and(|age| age > older_than);
+        if old && fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
 /// How many names are tried for a staged file before giving up. A name that exists is a chance in 2^64.
 const STAGE_TRIES: u32 = 16;
 
@@ -411,7 +451,8 @@ impl Delivered {
     /// [`StoreError::TooLarge`] is the answer to that. With `reject_nul` a NUL octet is
     /// [`StoreError::InvalidMessage`]. Whatever goes wrong, nothing is left.
     ///
-    /// `tag` is unique among the calls of this process.
+    /// `tag` is unique among the calls of this process. With `sweep` the directory is first cleared of staged
+    /// files that a crash left, those older than [`STALE_AFTER`] at that time.
     pub(super) fn stage(
         &self,
         account: &Account,
@@ -419,8 +460,15 @@ impl Delivered {
         max: u64,
         reject_nul: bool,
         tag: u64,
+        sweep: Option<SystemTime>,
     ) -> Result<Staged, StoreError> {
         let directory = self.mailbox_for_write(account)?;
+        #[cfg(test)]
+        super::probe::note_stage_max(max);
+        if let Some(now) = sweep {
+            // Housekeeping: a failure to list or remove is no failure of the write.
+            let _ = sweep_stale(&directory, now, STALE_AFTER);
+        }
         // A name no other writer has: the name holds the time, this process, and a number drawn from the
         // system's random keys, so that two stores over one delivery store (or two processes whose pids are
         // the same in their own namespaces) do not meet. The file is made only if there is none by that name,
@@ -446,15 +494,33 @@ impl Delivered {
             size: 0,
             armed: true,
         };
-        let mut limited = source.take(max.saturating_add(1));
         let mut buffer = vec![0_u8; 64 * 1024];
+        let mut interrupted = 0_u32;
         loop {
-            let read = match limited.read(&mut buffer) {
+            // At most one octet more than `max` is asked for: that one says there is a further octet.
+            let remaining = max.saturating_sub(staged.size).saturating_add(1);
+            let want = buffer
+                .len()
+                .min(usize::try_from(remaining).unwrap_or(usize::MAX));
+            let read = match source.read(&mut buffer[..want]) {
                 Ok(0) => break,
                 Ok(read) => read,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                    // A reader that is interrupted for ever is not read for ever.
+                    interrupted += 1;
+                    if interrupted > MAX_INTERRUPTS {
+                        return Err(e.into());
+                    }
+                    continue;
+                }
                 Err(e) => return Err(e.into()),
             };
+            interrupted = 0;
+            // A reader that says it gave more than the room it was given is lying; trusting it would slice
+            // past what was asked for.
+            if read > want {
+                return Err(StoreError::Io(io::ErrorKind::InvalidData));
+            }
             let chunk = &buffer[..read];
             staged.size += read as u64;
             if staged.size > max {
