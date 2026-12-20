@@ -62,7 +62,7 @@ impl fmt::Display for StoreError {
             Self::StateInUse => "the state directory is in use",
             Self::Overlap => "the state directory and the store overlap",
             Self::NotADirectory => "the state directory has something else where a directory goes",
-            Self::CorruptState => "the mail state file cannot be read",
+            Self::CorruptState => "the mail state file `state` of the account cannot be read",
             Self::Exhausted => "no identifiers are left",
             Self::NotSupported => "the store does not do this",
             Self::TooLarge => "the message is too large",

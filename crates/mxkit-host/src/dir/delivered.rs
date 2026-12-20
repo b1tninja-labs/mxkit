@@ -57,6 +57,25 @@ pub(super) fn is_message_name(name: &str) -> bool {
         && parts.next().is_none()
 }
 
+/// The fourth number of a name, the counter, is at least this in a message this crate made (`append` or
+/// `copy_to`): the writer of the delivery store counts from 0 and never gets near it. The mark is what tells a
+/// file that was a folder's message from mail that was delivered, should the state file that said so be lost.
+const APPENDED: u64 = 1 << 63;
+
+/// The counter of a name this crate makes: marked, and a number drawn from `counter` so that two stores that
+/// count alike make different names.
+pub(super) fn appended_counter(counter: u64) -> u64 {
+    APPENDED | (unique_number(counter, 0) >> 1)
+}
+
+/// Whether a message name was made by this crate's `append` or `copy_to`.
+pub(super) fn is_appended(name: &str) -> bool {
+    name.rsplit('.')
+        .next()
+        .and_then(|counter| counter.parse::<u64>().ok())
+        .is_some_and(|counter| counter >= APPENDED)
+}
+
 /// The four numbers of a name, the larger ones held at the largest.
 fn numbers(name: &str) -> [u64; 4] {
     let mut out = [0; 4];
@@ -64,6 +83,11 @@ fn numbers(name: &str) -> [u64; 4] {
         *slot = part.parse().unwrap_or(u64::MAX);
     }
     out
+}
+
+/// The numbers of a name, to sort by: oldest first.
+pub(super) fn message_order(name: &str) -> [u64; 4] {
+    numbers(name)
 }
 
 /// The time in a message name.
@@ -83,6 +107,10 @@ pub(super) struct Found {
     pub(super) new: Vec<(String, u64)>,
     /// There were more new ones than were asked for.
     pub(super) more: bool,
+    /// Files this crate made (see [`is_appended`]) that no record names: they are not new mail. How many there
+    /// are, and the names of at most as many as new ones were asked for.
+    pub(super) orphans: usize,
+    pub(super) orphan_names: Vec<String>,
 }
 
 pub(super) struct Delivered {
@@ -142,6 +170,8 @@ impl Delivered {
             known: HashMap::new(),
             new: Vec::new(),
             more: false,
+            orphans: 0,
+            orphan_names: Vec::new(),
         };
         // The greatest of the oldest `limit` names is on top, to be given up for an older one.
         let mut oldest = BinaryHeap::new();
@@ -169,6 +199,11 @@ impl Delivered {
             };
             if let Some(&sequence) = known.get(name.as_str()) {
                 found.known.insert(sequence, size);
+            } else if is_appended(&name) {
+                found.orphans += 1;
+                if found.orphan_names.len() < limit {
+                    found.orphan_names.push(name);
+                }
             } else {
                 oldest.push((numbers(&name), name, size));
                 if oldest.len() > limit {

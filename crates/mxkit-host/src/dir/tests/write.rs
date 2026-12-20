@@ -638,9 +638,128 @@ fn a_name_that_appears_as_the_message_takes_it_is_not_replaced() {
         fs::read(dirs.new_dir(&ada()).join(&names[0])).unwrap(),
         b"theirs"
     );
-    // Not in the folder: the file is not ours. The writer's file is new mail of the inbox.
+    // Not in the folder: the file is not ours. It has a name that this crate makes and no record, so it is an
+    // orphan, not new mail.
     assert_eq!(store.list(&ada(), &drafts()).unwrap().messages.len(), 0);
+    assert_eq!(ids(&store, &ada()).len(), 0);
+    assert_eq!(store.orphaned(&ada()), Ok(1));
+}
+
+impl Dirs {
+    fn state_file(&self, account: &Account) -> PathBuf {
+        self.base
+            .join("state")
+            .join(account.domain())
+            .join(account.local())
+            .join("state")
+    }
+}
+
+/// With the state file gone, the next one starts above every validity the account ever gave, so a client's
+/// cache of a folder that was there is never taken for the new INBOX's or another folder's.
+#[test]
+fn a_lost_state_file_does_not_take_validities_back() {
+    let dirs = Dirs::new("validity-floor");
+    let store = dirs.open();
+    let mut greatest = 0;
+    for name in ["A", "B", "C", "D"] {
+        store.create_folder(&ada(), &folder(name)).unwrap();
+        greatest = greatest.max(store.list(&ada(), &folder(name)).unwrap().uid_validity);
+    }
+    drop(store);
+    fs::remove_file(dirs.state_file(&ada())).unwrap();
+
+    let store = dirs.open();
+    let inbox = store.list(&ada(), &Folder::inbox()).unwrap().uid_validity;
+    assert!(inbox > greatest, "{inbox} after {greatest}");
+    store.create_folder(&ada(), &folder("A")).unwrap();
+    assert!(store.list(&ada(), &folder("A")).unwrap().uid_validity > inbox);
+}
+
+/// A state put back from a backup holds fewer validities than were given since; it does not take them back.
+#[test]
+fn a_state_restored_from_a_backup_does_not_take_validities_back() {
+    let dirs = Dirs::new("validity-backup");
+    let store = dirs.open();
+    store.list(&ada(), &Folder::inbox()).unwrap();
+    let backup = fs::read(dirs.state_file(&ada())).unwrap();
+    store.create_folder(&ada(), &folder("X")).unwrap();
+    let given = store.list(&ada(), &folder("X")).unwrap().uid_validity;
+    drop(store);
+    fs::write(dirs.state_file(&ada()), backup).unwrap();
+
+    let store = dirs.open();
+    store.create_folder(&ada(), &folder("Y")).unwrap();
+    assert!(store.list(&ada(), &folder("Y")).unwrap().uid_validity > given);
+}
+
+/// What `append` and `copy_to` make has a name that tells it from delivered mail, so that a lost state file
+/// does not turn Sent and Drafts into new mail of the inbox.
+#[test]
+fn what_append_and_copy_make_is_not_new_mail_when_the_state_is_lost() {
+    let dirs = Dirs::new("orphans");
+    dirs.deliver(&ada(), 1);
+    let store = dirs.open();
+    store.create_folder(&ada(), &drafts()).unwrap();
+    store.create_folder(&ada(), &work()).unwrap();
+    store
+        .append(
+            &ada(),
+            &drafts(),
+            Flags::SEEN,
+            &mut Cursor::new(b"draft"),
+            100,
+        )
+        .unwrap();
+    let delivered = ids(&store, &ada())[0];
+    store.copy_to(&ada(), delivered, &work()).unwrap();
+    // The two names are the crate's, and the delivered one is not.
+    let names = dirs.names(&ada());
+    let marked: Vec<_> = names
+        .iter()
+        .filter(|n| super::super::delivered::is_appended(n))
+        .collect();
+    assert_eq!((names.len(), marked.len()), (3, 2), "{names:?}");
+    assert!(
+        names
+            .iter()
+            .all(|n| super::super::delivered::is_message_name(n))
+    );
+    assert_eq!(store.orphaned(&ada()), Ok(0));
+    drop(store);
+
+    fs::remove_file(dirs.state_file(&ada())).unwrap();
+    let store = dirs.open();
+    // Delivered mail is the inbox's again; the others are not.
     assert_eq!(ids(&store, &ada()).len(), 1);
+    assert_eq!(store.orphaned(&ada()), Ok(2));
+
+    let recovered = folder("Recovered");
+    assert_eq!(
+        store.recover_orphans(&ada(), &recovered),
+        Err(StoreError::NoSuchFolder)
+    );
+    store.create_folder(&ada(), &recovered).unwrap();
+    assert_eq!(store.recover_orphans(&ada(), &recovered), Ok(2));
+    assert_eq!(store.orphaned(&ada()), Ok(0));
+    assert_eq!(store.recover_orphans(&ada(), &recovered), Ok(0));
+    let listing = store.list(&ada(), &recovered).unwrap();
+    let mut bodies: Vec<_> = listing
+        .messages
+        .iter()
+        .map(|m| read_all(&store, &ada(), m.id))
+        .collect();
+    bodies.sort();
+    assert_eq!(bodies, [b"draft".to_vec(), b"message 0\r\n".to_vec()]);
+    assert_eq!(ids(&store, &ada()).len(), 1);
+}
+
+#[test]
+fn the_corrupt_state_error_names_the_file() {
+    let text = StoreError::CorruptState.to_string();
+    assert!(text.contains("`state`"), "{text}");
+    // Only the name of the file: no directory, account or domain.
+    assert!(!text.contains(['/', '\\']), "{text}");
 }
 
 /// What a crash leaves in `new` before the rename is a file no reader takes for a message. A write never

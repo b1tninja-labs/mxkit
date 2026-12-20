@@ -34,6 +34,8 @@ pub(super) struct State {
     epoch: u64,
     next_sequence: u64,
     last_validity: u32,
+    /// The `last_validity` that the account's `validity` file holds: what survives the loss of the state file.
+    floor_saved: u32,
     /// How many times this state was saved: one more for each save, so that no two states of one account that
     /// differ have the same `(epoch, generation)`. 0 for a file written before it was kept.
     generation: u64,
@@ -68,14 +70,17 @@ impl State {
         self.stamp
     }
 
-    fn new() -> Result<Self, StoreError> {
+    /// A state for an account that has none, whose validities begin above `floor`: the greatest the account
+    /// ever gave, if its `validity` file is there to say.
+    fn new(floor: u32) -> Result<Self, StoreError> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
         let mut state = Self {
             epoch: u64::try_from(now.as_nanos()).unwrap_or(u64::MAX),
             next_sequence: 1,
-            last_validity: 0,
+            last_validity: floor,
+            floor_saved: floor,
             generation: 0,
             folders: Vec::new(),
             messages: Vec::new(),
@@ -235,6 +240,7 @@ impl State {
             epoch,
             next_sequence,
             last_validity,
+            floor_saved: 0,
             generation,
             folders: Vec::new(),
             messages: Vec::new(),
@@ -378,12 +384,14 @@ impl StateDir {
 
     /// The account's state. A new one is saved before it is returned, so that what it gives out lasts.
     pub(super) fn load(&self, account: &Account) -> Result<State, StoreError> {
-        let path = self.account(account)?.join("state");
+        let directory = self.account(account)?;
+        let path = directory.join(STATE_FILE);
+        let floor = read_floor(&directory);
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_file() => {}
             Ok(_) => return Err(StoreError::CorruptState),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let mut state = State::new()?;
+                let mut state = State::new(floor)?;
                 self.save(account, &mut state)?;
                 return Ok(state);
             }
@@ -401,6 +409,9 @@ impl StateDir {
             .ok()
             .and_then(State::read)
             .ok_or(StoreError::CorruptState)?;
+        // A state older than the account's last validity (restored from a backup) does not take it back.
+        state.last_validity = state.last_validity.max(floor);
+        state.floor_saved = floor;
         // From the one file that was read: its bytes, and the time of the handle it was read through.
         state.stamp = Some(Stamp {
             epoch: state.epoch,
@@ -416,7 +427,7 @@ impl StateDir {
     pub(super) fn stamp(&self, account: &Account) -> Result<Option<Stamp>, StoreError> {
         #[cfg(test)]
         super::probe::bump(|c| c.state_checks += 1);
-        let path = self.account(account)?.join("state");
+        let path = self.account(account)?.join(STATE_FILE);
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_file() => {}
             Ok(_) => return Ok(None),
@@ -455,31 +466,18 @@ impl StateDir {
             .checked_add(1)
             .ok_or(StoreError::Exhausted)?;
         let directory = self.account(account)?;
-        let (new, path) = (directory.join("state.new"), directory.join("state"));
-        // Left by a crash, or put there by someone: not to be written through.
-        match fs::remove_file(&new) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
+        // First, so that the state file never holds a validity that the floor does not: a lost state file
+        // then cannot take validities back. A floor ahead of a state that failed to save only raises it.
+        if state.last_validity > state.floor_saved {
+            write_replacing(
+                &directory,
+                FLOOR_FILE_NEW,
+                FLOOR_FILE,
+                &format!("{}\n", state.last_validity),
+            )?;
+            state.floor_saved = state.last_validity;
         }
-        let mut file = private_file_options()
-            .write(true)
-            .create_new(true)
-            .open(&new)?;
-        file.write_all(state.write().as_bytes())?;
-        file.sync_all()?;
-        #[cfg(test)]
-        super::probe::bump(|c| c.syncs += 1);
-        drop(file);
-        fs::rename(&new, &path)?;
-        // Windows writes the rename's metadata when the renamed file is flushed.
-        #[cfg(windows)]
-        {
-            OpenOptions::new().write(true).open(&path)?.sync_all()?;
-            #[cfg(test)]
-            super::probe::bump(|c| c.syncs += 1);
-        }
-        sync_directory(&directory)?;
+        write_replacing(&directory, "state.new", STATE_FILE, &state.write())?;
         // Only what was just written counts: if the file is not what was written (someone else's, or not
         // readable now), nothing is kept against it.
         state.stamp = self
@@ -489,6 +487,59 @@ impl StateDir {
             .filter(|s| (s.epoch, s.generation) == (state.epoch, state.generation));
         Ok(())
     }
+}
+
+/// The account's state, in its directory of the state directory. [`StoreError::CorruptState`] names this file.
+const STATE_FILE: &str = "state";
+
+/// The greatest `last_validity` the account has given, in a file of its own that is written before the state
+/// that holds it. It is advisory: one that is missing or unreadable is 0.
+const FLOOR_FILE: &str = "validity";
+const FLOOR_FILE_NEW: &str = "validity.new";
+
+/// The account's floor for validities, 0 if the file is not there or is not a number.
+fn read_floor(directory: &Path) -> u32 {
+    let Ok(file) = File::open(directory.join(FLOOR_FILE)) else {
+        return 0;
+    };
+    let mut octets = Vec::new();
+    if file.take(32).read_to_end(&mut octets).is_err() {
+        return 0;
+    }
+    std::str::from_utf8(&octets)
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Replace `directory/name` with `text` in one step, and have it on disk on return: written to `temp` first,
+/// which is made new (a leftover of a crash is removed), flushed, renamed, and the directory flushed.
+fn write_replacing(directory: &Path, temp: &str, name: &str, text: &str) -> Result<(), StoreError> {
+    let (new, path) = (directory.join(temp), directory.join(name));
+    // Left by a crash, or put there by someone: not to be written through.
+    match fs::remove_file(&new) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let mut file = private_file_options()
+        .write(true)
+        .create_new(true)
+        .open(&new)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    #[cfg(test)]
+    super::probe::bump(|c| c.syncs += 1);
+    drop(file);
+    fs::rename(&new, &path)?;
+    // Windows writes the rename's metadata when the renamed file is flushed.
+    #[cfg(windows)]
+    {
+        OpenOptions::new().write(true).open(&path)?.sync_all()?;
+        #[cfg(test)]
+        super::probe::bump(|c| c.syncs += 1);
+    }
+    sync_directory(directory)
 }
 
 /// Enough of the beginning of a state file for its first two lines.

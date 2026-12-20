@@ -11,7 +11,11 @@
 //! made durable, and then given a message name by a rename, so a file with a message name is whole. The name is
 //! `<seconds>.<nanoseconds>.<pid>.<counter>` with the pid of this process, so no name of the writer's
 //! is ever made (a copy keeps the time of the original, so its arrival is the same). Folders are not directories: a message of any folder is a file of `new`, and any other reader
-//! of the delivery store sees an appended message as delivered mail.
+//! of the delivery store sees an appended message as delivered mail. The counter of the name is a number from
+//! 2^63 up, which the delivery writer never makes: a file so named that no record of the state names is an orphan
+//! (a lost state file leaves them), which is neither listed nor given to the inbox, but counted by
+//! [`DirMailStore::orphaned`] and filed by [`DirMailStore::recover_orphans`]. A `validity` file next to the state
+//! file keeps UIDVALIDITY from going back if the state file is lost.
 
 mod delivered;
 #[cfg(test)]
@@ -224,6 +228,57 @@ impl DirMailStore {
     }
 }
 
+impl DirMailStore {
+    /// How many files of the account's mailbox were made by [`append`](MailStore::append) or
+    /// [`copy_to`](MailStore::copy_to) and are named by no record of the state: what a lost state file leaves
+    /// (see the module documentation). They are not listed, and they are not given to the inbox. An account
+    /// whose state was never lost has none, except for a moment inside an append that is under way.
+    ///
+    /// # Errors
+    ///
+    /// As [`list`](MailStore::list), without the folder.
+    pub fn orphaned(&self, account: &Account) -> Result<usize, StoreError> {
+        self.0.with_state(account, |cx| {
+            let scan = self.0.scan(account, cx.state)?;
+            *cx.names_checked = scan.present;
+            Ok((scan.orphans, false))
+        })
+    }
+
+    /// Give the orphans (see [`orphaned`](Self::orphaned)) back as messages of `folder`, which must exist, with
+    /// no flags, oldest name first and a UID each, as many as the account has room for. Returns how many. Call
+    /// again if [`orphaned`](Self::orphaned) still says there are some. Their folders and flags are not known:
+    /// that was in the state file.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NoSuchFolder`], [`StoreError::TooManyMessages`] when the account has no room, or as
+    /// [`list`](MailStore::list).
+    pub fn recover_orphans(&self, account: &Account, folder: &Folder) -> Result<usize, StoreError> {
+        self.0.with_state(account, |cx| {
+            let to = cx.state.folder(folder)?;
+            let scan = self.0.scan(account, cx.state)?;
+            *cx.names_checked = scan.present;
+            let room = self
+                .0
+                .limits
+                .max_messages
+                .saturating_sub(cx.state.messages.len());
+            if room == 0 && !scan.orphan_names.is_empty() {
+                return Err(StoreError::TooManyMessages);
+            }
+            let mut names = scan.orphan_names;
+            names.sort_unstable_by_key(|name| delivered::message_order(name));
+            let mut taken = 0;
+            for name in names.into_iter().take(room) {
+                cx.state.add_to(to, name, Flags::NONE)?;
+                taken += 1;
+            }
+            Ok((taken, taken > 0))
+        })
+    }
+}
+
 /// What a scan of the delivery store found of the messages in the state.
 struct Scan {
     /// Sizes by sequence number. A message of the state that is not here is not in the store now.
@@ -231,6 +286,10 @@ struct Scan {
     more: bool,
     /// The store has the account's mailbox.
     present: bool,
+    /// Files that `append` or `copy_to` made and no record names, which a lost state file leaves: how many, and
+    /// the names of some. They are not given to the inbox as new mail.
+    orphans: usize,
+    orphan_names: Vec<String>,
 }
 
 impl Inner {
@@ -336,6 +395,8 @@ impl Inner {
                 sizes: HashMap::new(),
                 more: false,
                 present: false,
+                orphans: 0,
+                orphan_names: Vec::new(),
             });
         };
         let mut changed = state.retain(|record| found.known.contains_key(&record.sequence));
@@ -356,6 +417,8 @@ impl Inner {
             sizes,
             more,
             present: true,
+            orphans: found.orphans,
+            orphan_names: found.orphan_names,
         })
     }
 
@@ -379,6 +442,7 @@ impl Inner {
         // Taken names are rare: another process of this number that died, or a file that stayed.
         for _ in 0..1000 {
             let counter = self.made.fetch_add(1, Ordering::Relaxed);
+            let counter = delivered::appended_counter(counter);
             let name = format!("{time}.{}.{counter}", std::process::id());
             if !state.has_file(&name) && Delivered::name_is_free(directory, &name)? {
                 return Ok(name);

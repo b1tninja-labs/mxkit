@@ -236,7 +236,7 @@ What building it changed in the proposal:
   synced on Unix) only costs durability of the new name and is not reported: `append` and `copy_to` answer `Ok`, and
   the caller never retries a message that is stored. Folders are state, not
   directories: a message appended to `Drafts` is a file of `new`, and any other reader of the delivery store sees it
-  as delivered mail. `copy_to` keeps the flags and, by taking the time fields of the original's name, the arrival;
+  as delivered mail (see the next item for what that means when the state file is lost). `copy_to` keeps the flags and, by taking the time fields of the original's name, the arrival;
   the copy is a file of its own. `append` reads its data with no lock held (a slow peer holds up no other session of
   the account), at most `max` octets and one more to see that there is no further one, and refuses a NUL octet
   (`InvalidMessage`): IMAP's plain literal cannot carry one (RFC 9051 section 9, `CHAR8`), the delivery store's
@@ -245,6 +245,34 @@ What building it changed in the proposal:
   count against `max_messages` of the account (`TooManyMessages`), after a scan has dropped records of messages that
   have gone. A multi-message COPY is one call each; RFC 9051 section 6.4.7 wants it all or nothing, which a caller
   gets by removing what it copied when a later copy fails.
+- **A lost or corrupt state file, and what was decided about it.** The state file is the only record of folders,
+  flags and which files are Sent or Drafts, and a file of `new` that no record names is new mail of the inbox
+  (`scan`). So losing the state file used to turn every appended or copied message into inbox mail and restart
+  UIDVALIDITY from the clock, which can be lower than the account has given (it is raised past the last one on each
+  folder made, so a rapid series can run ahead of the clock). Decided, without editing `smtpkit` (its
+  `docs/store.md` needs only that a name is four decimal numbers, the counter being any number, and that a reader
+  ignores what does not match): (1) **validity never regresses**: a second small file `validity` in the account's
+  directory of the state directory holds `last_validity` and is replaced (written aside, flushed, renamed) before
+  any state file that holds a greater one, so a lost state file starts above everything given, and a state put
+  back from a backup is raised to it; one that is missing or unreadable counts as 0, so a state directory from
+  before this file works and gets one at its next change of a validity. It does not survive the loss of the whole
+  state directory, which has nothing else either. (2) **Files made here are marked**: the counter of a name made
+  by `append` or `copy_to` is a number from 2^63 up (drawn from the same hash as the staging name, so it also tells
+  two stores apart). The delivery writer counts from 0, so the mark cannot be one of its names, and it is a name
+  every reader accepts. A marked file that no record names is an *orphan*: it is not listed and not given to the
+  inbox. `DirMailStore::orphaned` counts them, which makes a lost state detectable (a server can log it at
+  start), and `DirMailStore::recover_orphans(account, folder)` files them, oldest first, into a folder that
+  exists, with no flags; their own folders and flags are gone with the state file. Files made before this change
+  have unmarked names and are the inbox's after a loss, as before. The cost is that an orphan whose state was
+  never lost does not exist, but a mail that is orphaned and not recovered is invisible rather than in the wrong
+  place; that was chosen over re-delivering Sent and Drafts to the inbox, which looks like new mail and is
+  indistinguishable from it. (3) **A corrupt state file is still an error** (`CorruptState`, Display: "the mail
+  state file `state` of the account cannot be read"), never silently replaced, because replacing it loses folders
+  and flags. The file is `<state directory>/<domain>/<local>/state`; no path or account is in the error. Manual
+  recovery: stop the server, keep a copy of that `state` (and `validity`) file, move `state` away (do not edit it),
+  and start: a new state is made above the old validities, delivered mail is the inbox's again as new mail, and
+  `orphaned` counts what `append` and `copy_to` had made, for `recover_orphans`. Restore the old file instead if
+  a backup is good: the stale-record and floor rules above apply.
 - **Conditional expunge.** `MailStore::expunge` and `Maildrop::expunge` remove the `\Deleted` messages of a folder
   (or the ones among `only`), reading the flags in the same step under the account's lock that `update_flags` and
   `update_flags_many` take. A caller that listed, chose and then removed, as `remove_many` asks, can remove a
