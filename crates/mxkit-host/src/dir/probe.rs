@@ -22,6 +22,7 @@ thread_local! {
     static COUNTS: Cell<Counts> = const { Cell::new(Counts { state_reads: 0, state_checks: 0, state_saves: 0, syncs: 0, listings: 0 }) };
     static FAIL_SAVES: Cell<bool> = const { Cell::new(false) };
     static FAIL_RENAMES: Cell<bool> = const { Cell::new(false) };
+    static FAIL_POST_RENAME: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(super) fn bump(change: impl FnOnce(&mut Counts)) {
@@ -53,6 +54,16 @@ pub(super) fn fail_renames(fail: bool) {
 
 pub(super) fn renames_fail() -> bool {
     FAIL_RENAMES.with(Cell::get)
+}
+
+/// Make the flushes after the rename that publishes a message fail on this thread, as a scanner that holds
+/// the file open, or a directory that cannot be flushed, would.
+pub(super) fn fail_post_rename(fail: bool) {
+    FAIL_POST_RENAME.with(|f| f.set(fail));
+}
+
+pub(super) fn post_rename_fails() -> bool {
+    FAIL_POST_RENAME.with(Cell::get)
 }
 
 /// A gate a read of one account's state waits at.

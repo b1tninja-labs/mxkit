@@ -242,16 +242,31 @@ impl Staged {
             Err(e) => return Err(e.into()),
         }
         fs::rename(&self.path, &target)?;
-        // From here the file is the message's, whatever follows.
+        // From here the file is a message, and the caller has a record of it: whatever follows, the answer is
+        // that it was stored. A caller told otherwise retries, and the message is there twice.
         self.armed = false;
-        // Windows writes the rename's metadata when the renamed file is flushed.
+        // The flushes below only make the rename durable. A failure of one (a scanner holding the file open on
+        // Windows, a directory that cannot be flushed) is no failure of the append.
+        let _ = Self::make_durable(&self.directory, &target);
+        Ok(())
+    }
+
+    /// Have the new name on disk. Windows writes the rename's metadata when the renamed file is flushed; Unix
+    /// when its directory is.
+    fn make_durable(directory: &Path, target: &Path) -> Result<(), StoreError> {
+        #[cfg(test)]
+        if super::probe::post_rename_fails() {
+            return Err(StoreError::Io(io::ErrorKind::Other));
+        }
         #[cfg(windows)]
         {
-            OpenOptions::new().write(true).open(&target)?.sync_all()?;
+            OpenOptions::new().write(true).open(target)?.sync_all()?;
             #[cfg(test)]
             super::probe::bump(|c| c.syncs += 1);
         }
-        super::state::sync_directory(&self.directory)
+        #[cfg(not(windows))]
+        let _ = target;
+        super::state::sync_directory(directory)
     }
 }
 

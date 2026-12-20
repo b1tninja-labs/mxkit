@@ -224,7 +224,10 @@ What building it changed in the proposal:
   leaves a record of a file that is not there, which the next scan drops, and the UID is used; the other order
   would leave a message that the next scan gives to the inbox with a new UID, in the wrong folder and again when
   the client retries. A crash before the save leaves a `~append.*` file that every reader ignores and the next
-  write under that name replaces. Neither ever shows a partial message or repeats a UID. Folders are state, not
+  write under that name replaces. Neither ever shows a partial message or repeats a UID. The rename is the moment a message exists, so a flush that
+  fails after it (Windows reopening the file to flush it while a scanner holds it open, a directory that cannot be
+  synced on Unix) only costs durability of the new name and is not reported: `append` and `copy_to` answer `Ok`, and
+  the caller never retries a message that is stored. Folders are state, not
   directories: a message appended to `Drafts` is a file of `new`, and any other reader of the delivery store sees it
   as delivered mail. `copy_to` keeps the flags and, by taking the time fields of the original's name, the arrival;
   the copy is a file of its own. `append` reads its data with no lock held (a slow peer holds up no other session of

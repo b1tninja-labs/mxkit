@@ -503,6 +503,58 @@ fn a_failure_after_the_state_is_saved_burns_the_uid_and_shows_no_message() {
     assert_eq!(read_all(&store, &ada(), third), b"three");
 }
 
+/// After the rename the message is stored and recorded. A flush that fails then (a scanner that holds the file
+/// open, a directory that cannot be flushed) does not make the append a failure: a client told so retries, and
+/// the message is there twice.
+#[test]
+fn a_flush_that_fails_after_the_rename_does_not_fail_the_append() {
+    let dirs = Dirs::new("append-post");
+    let store = dirs.open();
+    store.create_folder(&ada(), &drafts()).unwrap();
+    let before = store.list(&ada(), &drafts()).unwrap();
+
+    probe::fail_post_rename(true);
+    let stored = store.append(&ada(), &drafts(), Flags::NONE, &mut Cursor::new(b"one"), 10);
+    probe::fail_post_rename(false);
+    let id = stored.expect("the message was stored");
+
+    assert_eq!(dirs.names(&ada()).len(), 1, "{:?}", dirs.names(&ada()));
+    let listing = store.list(&ada(), &drafts()).unwrap();
+    assert_eq!(
+        listing.messages.iter().map(|m| m.id).collect::<Vec<_>>(),
+        [id]
+    );
+    assert_eq!(listing.uid_next, before.uid_next + 1);
+    assert_eq!(read_all(&store, &ada(), id), b"one");
+    drop(store);
+    let listing = dirs.open().list(&ada(), &drafts()).unwrap();
+    assert_eq!(listing.messages.len(), 1);
+    assert_eq!(listing.uid_next, before.uid_next + 1);
+}
+
+#[test]
+fn a_flush_that_fails_after_the_rename_does_not_fail_the_copy() {
+    let dirs = Dirs::new("copy-post");
+    dirs.deliver(&ada(), 1);
+    let store = dirs.open();
+    let source = ids(&store, &ada())[0];
+    store.create_folder(&ada(), &work()).unwrap();
+
+    probe::fail_post_rename(true);
+    let copied = store.copy_to(&ada(), source, &work());
+    probe::fail_post_rename(false);
+    let copy = copied.expect("the copy was stored");
+
+    assert_eq!(dirs.names(&ada()).len(), 2, "{:?}", dirs.names(&ada()));
+    let listing = store.list(&ada(), &work()).unwrap();
+    assert_eq!(
+        listing.messages.iter().map(|m| m.id).collect::<Vec<_>>(),
+        [copy]
+    );
+    assert_eq!(listing.uid_next, 2);
+    assert_eq!(read_all(&store, &ada(), copy), b"message 0\r\n");
+}
+
 /// What a crash leaves in `new` before the rename is a file no reader takes for a message, and the next write
 /// under that name replaces it.
 #[test]
