@@ -325,6 +325,118 @@ pub trait MailStore: Send + Sync {
     fn move_to(&self, account: &Account, id: MessageId, folder: &Folder)
     -> Result<u32, StoreError>;
 
+    /// [`open`](Self::open) for a message that is in `folder` now. A caller whose view of the folder is old
+    /// (another session moved or removed the message since it listed) is told [`StoreError::NoSuchMessage`],
+    /// and never gets the content of a message that is in another folder: the check is made under the same
+    /// lock that reads the message, not before it.
+    ///
+    /// The default answers [`StoreError::NotSupported`]: a [`list`](Self::list) followed by
+    /// [`open`](Self::open) is the race this method exists to close.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NoSuchMessage`] unless the message is in `folder` now, [`StoreError::NoSuchFolder`] when
+    /// the account has no such folder, [`StoreError::NotSupported`], or another [`StoreError`].
+    fn open_in(
+        &self,
+        account: &Account,
+        folder: &Folder,
+        id: MessageId,
+    ) -> Result<Box<dyn Read + Send>, StoreError> {
+        let _ = (account, folder, id);
+        Err(StoreError::NotSupported)
+    }
+
+    /// [`update_flags`](Self::update_flags) for a message that is in `folder` now: otherwise
+    /// [`StoreError::NoSuchMessage`] and no flag changes. The check and the change are one step under the
+    /// account's lock.
+    ///
+    /// The default answers [`StoreError::NotSupported`].
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NoSuchMessage`] unless the message is in `folder` now, [`StoreError::NoSuchFolder`] when
+    /// the account has no such folder, [`StoreError::NotSupported`], or another [`StoreError`].
+    fn update_flags_in(
+        &self,
+        account: &Account,
+        folder: &Folder,
+        id: MessageId,
+        add: Flags,
+        remove: Flags,
+    ) -> Result<Flags, StoreError> {
+        let _ = (account, folder, id, add, remove);
+        Err(StoreError::NotSupported)
+    }
+
+    /// [`update_flags_many`](Self::update_flags_many) for messages of `folder`: an entry whose message is not
+    /// in `folder` when its turn comes fails alone with [`StoreError::NoSuchMessage`] and changes nothing; the
+    /// others are applied, as one batch, in order.
+    ///
+    /// The default answers [`StoreError::NotSupported`] for the whole batch: a loop of
+    /// [`update_flags_in`](Self::update_flags_in) would be correct but is the per-change cost the batch exists
+    /// to avoid, and a default that fell back to [`update_flags_many`](Self::update_flags_many) would lose the
+    /// check.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NoSuchFolder`] when the account has no such folder (nothing is changed),
+    /// [`StoreError::NotSupported`], or a [`StoreError`] that stops the whole batch, as for
+    /// [`update_flags_many`](Self::update_flags_many).
+    fn update_flags_many_in(
+        &self,
+        account: &Account,
+        folder: &Folder,
+        changes: &[(MessageId, Flags, Flags)],
+    ) -> Result<Vec<Result<Flags, StoreError>>, StoreError> {
+        let _ = (account, folder, changes);
+        Err(StoreError::NotSupported)
+    }
+
+    /// [`move_to`](Self::move_to) for a message that is in `from` now, to `to`; the UID there is returned. A
+    /// message that is somewhere else is [`StoreError::NoSuchMessage`] and stays where it is. The check and the
+    /// move are one step under the account's lock.
+    ///
+    /// The default answers [`StoreError::NotSupported`].
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NoSuchMessage`] unless the message is in `from` now, [`StoreError::NoSuchFolder`] when
+    /// either folder does not exist, [`StoreError::Locked`] for a message of a locked inbox,
+    /// [`StoreError::NotSupported`], or another [`StoreError`].
+    fn move_to_from(
+        &self,
+        account: &Account,
+        from: &Folder,
+        id: MessageId,
+        to: &Folder,
+    ) -> Result<u32, StoreError> {
+        let _ = (account, from, id, to);
+        Err(StoreError::NotSupported)
+    }
+
+    /// [`copy_to`](Self::copy_to) for a message that is in `from` now, to `to`. A message that is somewhere
+    /// else is [`StoreError::NoSuchMessage`], and nothing is copied. The check and the copy are one step
+    /// under the account's lock.
+    ///
+    /// The default answers [`StoreError::NotSupported`].
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NoSuchMessage`] unless the message is in `from` now, [`StoreError::NoSuchFolder`] when
+    /// either folder does not exist, [`StoreError::TooManyMessages`], [`StoreError::NotSupported`], or another
+    /// [`StoreError`].
+    fn copy_to_from(
+        &self,
+        account: &Account,
+        from: &Folder,
+        id: MessageId,
+        to: &Folder,
+    ) -> Result<MessageId, StoreError> {
+        let _ = (account, from, id, to);
+        Err(StoreError::NotSupported)
+    }
+
     /// Delete a message for good.
     ///
     /// # Errors

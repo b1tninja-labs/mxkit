@@ -911,6 +911,78 @@ impl MailStore for DirMailStore {
         })
     }
 
+    fn open_in(
+        &self,
+        account: &Account,
+        folder: &Folder,
+        id: MessageId,
+    ) -> Result<Box<dyn Read + Send>, StoreError> {
+        #[cfg(test)]
+        probe::at_scoped(account.local(), probe::Scoped::Entry);
+        let file = self.0.with_state(account, |cx| {
+            let at = cx.state.find_in(folder, id)?;
+            #[cfg(test)]
+            probe::at_scoped(account.local(), probe::Scoped::Checked);
+            let file =
+                self.0
+                    .store
+                    .read(account, &cx.state.messages[at].file, !*cx.names_checked)?;
+            *cx.names_checked = true;
+            Ok((file, false))
+        })?;
+        Ok(Box::new(file))
+    }
+
+    fn update_flags_in(
+        &self,
+        account: &Account,
+        folder: &Folder,
+        id: MessageId,
+        add: Flags,
+        remove: Flags,
+    ) -> Result<Flags, StoreError> {
+        #[cfg(test)]
+        probe::at_scoped(account.local(), probe::Scoped::Entry);
+        self.0.with_state(account, |cx| {
+            let at = cx.state.find_in(folder, id)?;
+            #[cfg(test)]
+            probe::at_scoped(account.local(), probe::Scoped::Checked);
+            let flags = (cx.state.messages[at].flags | add).without(remove);
+            let changed = flags != cx.state.messages[at].flags;
+            cx.state.messages[at].flags = flags;
+            Ok((flags, changed))
+        })
+    }
+
+    fn update_flags_many_in(
+        &self,
+        account: &Account,
+        folder: &Folder,
+        changes: &[(MessageId, Flags, Flags)],
+    ) -> Result<Vec<Result<Flags, StoreError>>, StoreError> {
+        #[cfg(test)]
+        probe::at_scoped(account.local(), probe::Scoped::Entry);
+        // One look at the state and one save for the whole batch, and the folder is checked for each entry
+        // at its turn, under the same lock.
+        self.0.with_state(account, |cx| {
+            cx.state.folder(folder)?;
+            #[cfg(test)]
+            probe::at_scoped(account.local(), probe::Scoped::Checked);
+            let mut any = false;
+            let mut answers = Vec::with_capacity(changes.len());
+            for &(id, add, remove) in changes {
+                answers.push(cx.state.find_in(folder, id).map(|at| {
+                    let record = &mut cx.state.messages[at];
+                    let flags = (record.flags | add).without(remove);
+                    any |= flags != record.flags;
+                    record.flags = flags;
+                    flags
+                }));
+            }
+            Ok((answers, any))
+        })
+    }
+
     fn move_to(
         &self,
         account: &Account,

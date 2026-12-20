@@ -135,6 +135,18 @@ impl State {
             .ok_or(StoreError::NoSuchMessage)
     }
 
+    /// Where the message is, if it is in `folder` now: the folder that is not there, or a message of another
+    /// folder (or none), is an error and nothing else is learned.
+    pub(super) fn find_in(&self, folder: &Folder, id: MessageId) -> Result<usize, StoreError> {
+        let validity = self.folders[self.folder(folder)?].validity;
+        let at = self.find(id)?;
+        if self.messages[at].folder == validity {
+            Ok(at)
+        } else {
+            Err(StoreError::NoSuchMessage)
+        }
+    }
+
     pub(super) fn files(&self) -> HashMap<&str, u64> {
         self.messages
             .iter()

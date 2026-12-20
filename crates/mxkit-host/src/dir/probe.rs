@@ -203,3 +203,36 @@ pub(super) fn skew_clock(by: Duration) {
 pub(super) fn clock_skew() -> Duration {
     CLOCK_SKEW.with(Cell::get)
 }
+
+/// Where in a folder-scoped call a hook runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scoped {
+    /// Before the account's lock is taken: where a caller's earlier look has gone stale.
+    Entry,
+    /// Under the lock, after the folder check passed and before the operation.
+    Checked,
+}
+
+static SCOPED: Mutex<Vec<(String, Scoped, Window)>> = Mutex::new(Vec::new());
+
+/// Run `hook` at this point of every folder-scoped call on the account with this local part. Tests use a
+/// local part of their own.
+pub(super) fn on_scoped(local: &str, at: Scoped, hook: impl Fn() + Send + Sync + 'static) {
+    SCOPED.lock().unwrap_or_else(PoisonError::into_inner).push((
+        local.to_owned(),
+        at,
+        Arc::new(hook),
+    ));
+}
+
+pub(super) fn at_scoped(local: &str, at: Scoped) {
+    let hook = SCOPED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find(|(l, p, _)| l == local && *p == at)
+        .map(|(_, _, h)| Arc::clone(h));
+    if let Some(hook) = hook {
+        hook();
+    }
+}

@@ -16,7 +16,7 @@ fn folder(name: &str) -> Folder {
 }
 
 /// A store that has only what the traits require, so that every default shows.
-struct Bare;
+pub(super) struct Bare;
 
 impl MailStore for Bare {
     fn folders(&self, _: &Account) -> Result<Vec<Folder>, StoreError> {
