@@ -415,7 +415,17 @@ impl Inner {
         let name = self.fresh_name(cx.state, staged.directory(), like)?;
         let id = cx.state.add_to(folder, name.clone(), flags)?;
         self.state.save(account, cx.state)?;
-        staged.publish(&name)?;
+        if let Err(error) = staged.publish(&name) {
+            // A name that someone else took in the meantime: the record is of a file that is not ours, and the
+            // scan would show it in this folder. Taken back (the UID stays used); if that cannot be saved the
+            // scan decides.
+            if error == StoreError::Io(std::io::ErrorKind::AlreadyExists) {
+                let sequence = id.sequence;
+                cx.state.retain(|record| record.sequence != sequence);
+                let _ = self.state.save(account, cx.state);
+            }
+            return Err(error);
+        }
         Ok(id)
     }
 

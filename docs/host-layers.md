@@ -216,15 +216,22 @@ What building it changed in the proposal:
 - **`append` and `copy_to` write in the delivery store.** This is the one place the crate makes anything there, and
   the one exception to `docs/store.md`'s "do not create": `list` finds messages in `<account>/new` and nowhere else,
   and the state directory is not a store of message content. The file is written aside as
-  `new/~append.<pid>.<n>.tmp` (not in `tmp`, which is the writer's; no reader takes a name with `~` for a message),
+  `new/~append.<pid>.<random>.tmp` (not in `tmp`, which is the writer's; no reader takes a name with `~` for a message),
   made durable, and renamed to `<seconds>.<nanoseconds>.<pid>.<counter>`, a name the store's own validator accepts,
   with the pid of this process so that it is never a name the SMTP writer makes. A file with a message name is
   therefore always whole. The account's directories are made if the account has had no mail (`new` only, with the
   writer's modes; `tmp` is the writer's to make). The state is saved before the rename, not after: a crash between
   leaves a record of a file that is not there, which the next scan drops, and the UID is used; the other order
   would leave a message that the next scan gives to the inbox with a new UID, in the wrong folder and again when
-  the client retries. A crash before the save leaves a `~append.*` file that every reader ignores and the next
-  write under that name replaces. Neither ever shows a partial message or repeats a UID. The rename is the moment a message exists, so a flush that
+  the client retries. A crash before the save leaves a `~append.*` file that every reader ignores. The random part comes from
+  `std`'s per-process hasher keys, the time, the pid, a counter and the address of a fresh allocation, hashed; the
+  file is made with `create_new` and a name that exists is never removed or written through (it may be another
+  store's live file: two stores with state directories of their own over one delivery store both count from 0,
+  and two containers can both be pid 1), the next name is tried instead. The final name is taken by a hard link
+  and the staged name unlinked after, because a hard link fails if the name exists, on Windows and on Unix alike,
+  while `rename` replaces whatever is there and a look at the name before it leaves a gap; a file system with no
+  hard links (FAT) falls back to the look and the rename, with the gap. A link that finds the name taken is
+  `Io(AlreadyExists)`, the record of it is taken back, and nothing of the other file is touched. Neither ever shows a partial message or repeats a UID. The rename is the moment a message exists, so a flush that
   fails after it (Windows reopening the file to flush it while a scanner holds it open, a directory that cannot be
   synced on Unix) only costs durability of the new name and is not reported: `append` and `copy_to` answer `Ok`, and
   the caller never retries a message that is stored. Folders are state, not

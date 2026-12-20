@@ -2,6 +2,7 @@
 
 use std::collections::{BinaryHeap, HashMap};
 use std::fs::{self, File, OpenOptions};
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -10,6 +11,39 @@ use crate::{Account, StoreError};
 
 /// Longer than any name the writer makes.
 const MAX_NAME: usize = 255;
+
+/// How many names are tried for a staged file before giving up. A name that exists is a chance in 2^64.
+const STAGE_TRIES: u32 = 16;
+
+/// A number that two callers are unlikely to draw alike: the system's per-process random keys, the time, the
+/// process, the caller's own counter and the address of a fresh allocation, hashed. From `std` only; it is for
+/// telling names apart, not for keeping anything secret.
+pub(super) fn unique_number(counter: u64, attempt: u32) -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let fresh = Box::new(0_u8);
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u128(nanos);
+    hasher.write_u32(std::process::id());
+    hasher.write_u64(counter);
+    hasher.write_u32(attempt);
+    hasher.write_usize(std::ptr::from_ref::<u8>(&fresh) as usize);
+    hasher.finish()
+}
+
+/// The name a staged file is written under, in `new`: `~append.<pid>.<number>.tmp`.
+fn staging_name(counter: u64, attempt: u32) -> String {
+    #[cfg(test)]
+    if let Some(forced) = super::probe::forced_staging_name().filter(|_| attempt == 0) {
+        return forced.to_owned();
+    }
+    format!(
+        "~append.{}.{:016x}.tmp",
+        std::process::id(),
+        unique_number(counter, attempt)
+    )
+}
 
 /// Whether `name` is `^[0-9]{12,}\.[0-9]{9}\.[0-9]+\.[0-9]+$`.
 pub(super) fn is_message_name(name: &str) -> bool {
@@ -225,7 +259,9 @@ impl Staged {
     /// Make it the message `name`, which no entry of the directory has. The file was made durable when it was
     /// written; this makes the new name durable, and nothing else is looked at after it.
     ///
-    /// The rename is the only moment a message appears, and it appears whole.
+    /// The link (or, where there are none, the rename) is the only moment a message appears, and it appears
+    /// whole. A name that is taken is [`io::ErrorKind::AlreadyExists`], and nothing of the one that has it is
+    /// touched.
     pub(super) fn publish(mut self, name: &str) -> Result<(), StoreError> {
         debug_assert!(is_message_name(name));
         #[cfg(test)]
@@ -233,15 +269,30 @@ impl Staged {
             return Err(StoreError::Io(io::ErrorKind::Other));
         }
         let target = self.directory.join(name);
-        // `rename` replaces a file on every system this crate runs on, so a name that is taken is refused here.
-        // Nothing else in this process makes this name (it holds the pid and a counter), and the writer of the
-        // delivery store makes one of its own with its own process number.
-        match fs::symlink_metadata(&target) {
-            Ok(_) => return Err(StoreError::Io(io::ErrorKind::AlreadyExists)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
+        #[cfg(test)]
+        super::probe::at_publish_window(&target);
+        // The name is taken or made in one step, so that nobody else's file is replaced by this one in the
+        // time between looking and acting: a hard link fails if the name exists, on Windows and on Unix alike,
+        // where `rename` replaces whatever is there. The staged name is removed after; it is one no reader
+        // takes for a message, and a failure to remove it leaves a file that a later sweep removes.
+        match fs::hard_link(&self.path, &target) {
+            Ok(()) => {
+                let _ = fs::remove_file(&self.path);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(StoreError::Io(io::ErrorKind::AlreadyExists));
+            }
+            // A file system with no hard links (FAT, some network shares). Looking first and then renaming
+            // leaves the window that the link closes; nothing better exists there with what `std` offers.
+            Err(_) => {
+                match fs::symlink_metadata(&target) {
+                    Ok(_) => return Err(StoreError::Io(io::ErrorKind::AlreadyExists)),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
+                fs::rename(&self.path, &target)?;
+            }
         }
-        fs::rename(&self.path, &target)?;
         // From here the file is a message, and the caller has a record of it: whatever follows, the answer is
         // that it was stored. A caller told otherwise retries, and the message is there twice.
         self.armed = false;
@@ -335,18 +386,25 @@ impl Delivered {
         tag: u64,
     ) -> Result<Staged, StoreError> {
         let directory = self.mailbox_for_write(account)?;
-        let path = directory.join(format!("~append.{}.{tag}.tmp", std::process::id()));
-        // Left by a crash of a process that had this number, or put there by someone: not to be written through.
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
+        // A name no other writer has: the name holds the time, this process, and a number drawn from the
+        // system's random keys, so that two stores over one delivery store (or two processes whose pids are
+        // the same in their own namespaces) do not meet. The file is made only if there is none by that name,
+        // and a name that exists is never removed: it may be another writer's live file.
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o640);
-        let mut file = options.open(&path)?;
+        let mut attempt = 0_u32;
+        let (path, mut file) = loop {
+            let path = directory.join(staging_name(tag, attempt));
+            match options.open(&path) {
+                Ok(file) => break (path, file),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && attempt < STAGE_TRIES => {
+                    attempt += 1;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        };
         let mut staged = Staged {
             directory,
             path,

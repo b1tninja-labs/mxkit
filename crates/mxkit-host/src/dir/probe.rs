@@ -1,7 +1,9 @@
 //! Counters and hooks for the tests of this module. Per thread, so tests that run side by side do not see
 //! each other's work: an operation is counted on the thread that made it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::path::Path;
+use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -18,10 +20,15 @@ pub(super) struct Counts {
     pub(super) listings: usize,
 }
 
+/// What runs with the name a message is about to take.
+pub(super) type PublishHook = Rc<dyn Fn(&Path)>;
+
 thread_local! {
     static COUNTS: Cell<Counts> = const { Cell::new(Counts { state_reads: 0, state_checks: 0, state_saves: 0, syncs: 0, listings: 0 }) };
     static FAIL_SAVES: Cell<bool> = const { Cell::new(false) };
     static FAIL_RENAMES: Cell<bool> = const { Cell::new(false) };
+    static STAGING_NAME: Cell<Option<&'static str>> = const { Cell::new(None) };
+    static PUBLISH_WINDOW: RefCell<Option<PublishHook>> = const { RefCell::new(None) };
     static FAIL_POST_RENAME: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -151,5 +158,27 @@ pub(super) fn at_expunge_window(local: &str) {
         .map(|(_, h)| Arc::clone(h));
     if let Some(hook) = hook {
         hook();
+    }
+}
+
+/// Make the first name tried for a staged file on this thread this one, as two writers that drew alike would.
+pub(super) fn force_staging_name(name: Option<&'static str>) {
+    STAGING_NAME.with(|n| n.set(name));
+}
+
+pub(super) fn forced_staging_name() -> Option<&'static str> {
+    STAGING_NAME.with(Cell::get)
+}
+
+/// Run `hook` with the name a message is about to take, in the moment between a look at that name and the
+/// act that gives it, as a writer of the delivery store would be there.
+pub(super) fn on_publish_window(hook: Option<PublishHook>) {
+    PUBLISH_WINDOW.with(|w| *w.borrow_mut() = hook);
+}
+
+pub(super) fn at_publish_window(target: &Path) {
+    let hook = PUBLISH_WINDOW.with(|w| w.borrow().clone());
+    if let Some(hook) = hook {
+        hook(target);
     }
 }

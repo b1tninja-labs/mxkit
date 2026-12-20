@@ -2,7 +2,8 @@
 //! conditional expunge. Counts and hooks are per thread (see `probe`); nothing here waits on wall time.
 
 use super::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 fn work() -> Folder {
@@ -555,10 +556,97 @@ fn a_flush_that_fails_after_the_rename_does_not_fail_the_copy() {
     assert_eq!(read_all(&store, &ada(), copy), b"message 0\r\n");
 }
 
-/// What a crash leaves in `new` before the rename is a file no reader takes for a message, and the next write
-/// under that name replaces it.
+/// While A's data is read, A's file is staged, and B appends under the very same first name.
+struct Meanwhile<'a> {
+    other: &'a DirMailStore,
+    got: &'a std::cell::RefCell<Option<Result<MessageId, StoreError>>>,
+    sent: bool,
+}
+impl Read for Meanwhile<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.sent {
+            return Ok(0);
+        }
+        self.sent = true;
+        let theirs = self.other.append(
+            &ada(),
+            &Folder::inbox(),
+            Flags::NONE,
+            &mut Cursor::new(b"BBBB"),
+            100,
+        );
+        *self.got.borrow_mut() = Some(theirs);
+        buf[..4].copy_from_slice(b"AAAA");
+        Ok(4)
+    }
+}
+
+/// Two stores with state directories of their own over one delivery store draw the same staging name (the
+/// same process number, each counting from 0 in its own `made`). Neither may remove or write through the
+/// other's live file.
 #[test]
-fn a_file_a_crash_left_aside_is_not_a_message_and_is_replaced() {
+fn two_stores_that_draw_the_same_staging_name_keep_each_others_data() {
+    let dirs = Dirs::new("append-two");
+    let a = dirs.open();
+    let b = DirMailStore::open(dirs.base.join("mail"), dirs.base.join("state-b")).unwrap();
+
+    let got = std::cell::RefCell::new(None);
+    probe::force_staging_name(Some("~append.same.tmp"));
+    let mine = a.append(
+        &ada(),
+        &Folder::inbox(),
+        Flags::NONE,
+        &mut Meanwhile {
+            other: &b,
+            got: &got,
+            sent: false,
+        },
+        100,
+    );
+    probe::force_staging_name(None);
+
+    let theirs = got.borrow_mut().take().unwrap().expect("B's append");
+    let mine = mine.expect("A's append");
+    assert_eq!(read_all(&a, &ada(), mine), b"AAAA");
+    assert_eq!(read_all(&b, &ada(), theirs), b"BBBB");
+    assert_eq!(dirs.names(&ada()).len(), 2, "{:?}", dirs.names(&ada()));
+}
+
+/// The name of a message is taken in the moment that it is given: a writer that makes the name between a look
+/// and the act must not be replaced, and the record that named it is taken back.
+#[test]
+fn a_name_that_appears_as_the_message_takes_it_is_not_replaced() {
+    let dirs = Dirs::new("append-race");
+    let store = dirs.open();
+    store.create_folder(&ada(), &drafts()).unwrap();
+    probe::on_publish_window(Some(Rc::new(|target: &Path| {
+        fs::write(target, "theirs").unwrap();
+    })));
+    let failed = store.append(
+        &ada(),
+        &drafts(),
+        Flags::NONE,
+        &mut Cursor::new(b"mine"),
+        10,
+    );
+    probe::on_publish_window(None);
+    assert_eq!(failed, Err(StoreError::Io(io::ErrorKind::AlreadyExists)));
+
+    let names = dirs.names(&ada());
+    assert_eq!(names.len(), 1, "{names:?}: the staged file stayed");
+    assert_eq!(
+        fs::read(dirs.new_dir(&ada()).join(&names[0])).unwrap(),
+        b"theirs"
+    );
+    // Not in the folder: the file is not ours. The writer's file is new mail of the inbox.
+    assert_eq!(store.list(&ada(), &drafts()).unwrap().messages.len(), 0);
+    assert_eq!(ids(&store, &ada()).len(), 1);
+}
+
+/// What a crash leaves in `new` before the rename is a file no reader takes for a message. A write never
+/// removes or writes through a name that exists: it may be another writer's live file.
+#[test]
+fn a_file_a_crash_left_aside_is_not_a_message_and_is_left_be() {
     let dirs = Dirs::new("append-stale");
     dirs.deliver(&ada(), 1);
     let store = dirs.open();
@@ -577,7 +665,7 @@ fn a_file_a_crash_left_aside_is_not_a_message_and_is_replaced() {
         )
         .unwrap();
     assert_eq!(read_all(&store, &ada(), id), b"whole");
-    assert!(!stale.exists());
+    assert_eq!(fs::read(&stale).unwrap(), b"half a mess");
 }
 
 /// The data is read with no lock held, so that a slow peer holds nobody else up; and while the state is
