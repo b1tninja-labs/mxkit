@@ -14,7 +14,7 @@ cram-md5 = ["cryptokit/md5"]
 
 [dependencies]
 mxkit-core = { path = "../mxkit-core", version = "0.1.0" }
-cryptokit = { path = "../../../cryptokit", version = "0.1.0", default-features = false, features = ["hmac", "sha1", "sha2"] }
+cryptokit = { path = "../../../cryptokit", version = "0.2.0", default-features = false, features = ["hmac", "sha1", "sha2"] }
 
 [dev-dependencies]
 # The crate's own tests run with every feature, so that plain `cargo test` covers them.
