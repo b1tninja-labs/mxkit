@@ -5,7 +5,7 @@ Written 2026-12-12. The shared layer of the mail kits: `mxkit-core`, `mxkit-mess
 Obligation cell. `[ok]` means the named test passes and would fail if the behaviour regressed; `[open]` means unbuilt,
 with an `#[ignore]` stub. `crates/mxkit-core/tests/roadmap_rows.rs` checks both.
 
-Count: **130 rows are `[ok]`, none is `[open]`**.
+Count: **135 rows are `[ok]`, none is `[open]`**.
 
 ## Order across the mail family
 
@@ -278,6 +278,11 @@ from this workspace (header writing for the trace field, SASL for submission), c
 | [ok] | `host.users.lines`: a line that is not an entry, or repeats an account, refuses the file and is named by number alone | `smtpkit/docs/config.md`; AGENTS.md invariant 7 | `crates/mxkit-host/tests/users_file.rs::a_line_that_is_not_an_entry_is_named_and_not_quoted` |
 | [ok] | `host.users.bounds`: a users file over 1 MiB is refused, not cut short | AGENTS.md invariant 4 | `crates/mxkit-host/tests/users_file.rs::the_file_is_bounded` |
 | [ok] | `host.users.debug`: Debug output of the accounts holds no name or key | AGENTS.md invariant 7 | `crates/mxkit-host/tests/users_file.rs::debug_output_holds_no_secret` |
+| [ok] | `host.quota.none`: without a byte quota nothing is refused for size of the account and there is no room to report | RFC 9051 §6.3.12 | `crates/mxkit-host/tests/quota.rs::without_a_quota_nothing_is_refused_and_there_is_no_room_to_tell` |
+| [ok] | `host.quota.append`: `append` may reach an account's byte quota and not pass it; a refused message leaves no file and no UID used; each account has the quota to itself | RFC 9051 §7.1 | `crates/mxkit-host/tests/quota.rs::an_append_may_reach_the_quota_and_not_pass_it` |
+| [ok] | `host.quota.copy`: `copy_to` and `copy_to_from` that do not fit are refused and leave nothing | RFC 9051 §6.4.7, §7.1 | `crates/mxkit-host/tests/quota.rs::a_copy_that_does_not_fit_is_refused_and_leaves_nothing` |
+| [ok] | `host.quota.over`: delivered mail counts, listed or not; an account over its quota is listed, read, flagged, moved, expunged and emptied as before | RFC 9051 §7.1 | `crates/mxkit-host/tests/quota.rs::delivered_mail_counts_and_an_account_over_quota_is_still_read_moved_and_emptied` |
+| [ok] | `host.quota.race`: two writers of one account that each fit, and do not fit together, do not both get in | AGENTS.md invariant 4 | `crates/mxkit-host/src/dir/tests/quota.rs::two_writers_cannot_jointly_pass_the_quota` |
 
 ## Open owner decisions
 

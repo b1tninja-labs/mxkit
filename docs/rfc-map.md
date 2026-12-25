@@ -94,6 +94,9 @@ Read 2026-12-14 for what a mail store has to give its readers. The protocols the
 | RFC | title | status | what we take from it |
 |---|---|---|---|
 | 9051 | IMAP4rev2 | Proposed Standard, current; no erratum on these sections | UID and UIDVALIDITY (§2.3.1.1), system flags (§2.3.2), INBOX and mailbox names (§5.1), RENAME: inferior names, highest-used UID preserved, new incarnation has another validity (§6.3.6), APPEND flags (§6.3.12), EXPUNGE (§6.4.3), COPY: flags and internal date preserved, no partial copy (§6.4.7), MOVE: each message moved or unaffected (§6.4.8), EXPUNGE response: how a removed message is reported (§7.5.1), literals and `CHAR8`/`literal8` (§9) |
+| 9051 | IMAP4rev2 | as above; no verified erratum on §7.1 | `OVERQUOTA`: the user would be over quota after the operation (§7.1), what a server says for `StoreError::OverQuota` |
+| 5321 | SMTP | Draft Standard, current; no verified erratum on §4.2.2, §4.2.5 | what delivery would answer for a full mailbox, not built: `452` insufficient storage, `552` exceeded storage allocation (§4.2.2); a 4yz after data leaves the message with the sender (§4.2.5) |
+| 3463 | Enhanced status codes | Draft Standard, current; no verified erratum on §3.3 | `X.2.2` mailbox full is a persistent transient failure; `X.2.3` a message over a per-mailbox limit is permanent (§3.3) |
 | 1939 | POP3 | Internet Standard, current; 2 verified on §7: 529 (a unique-id is never reused while the maildrop exists, applied) and 8627 editorial | exclusive-access lock (§4), no removal outside UPDATE and the report of one that failed (§6), unique-id form and persistence (§7), quotas (§8) |
 
 `UsersFile` holds what `smtpkit`'s `docs/config.md` describes: `StoredKey` and `ServerKey` of RFC 5802 (§2.1, §3), checked

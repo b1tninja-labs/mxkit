@@ -153,6 +153,7 @@ pub trait MailStore: Send + Sync {
     fn move_to_from(&self, account: &Account, from: &Folder, id: MessageId, to: &Folder) -> Result<u32, StoreError>;
     fn copy_to_from(&self, account: &Account, from: &Folder, id: MessageId, to: &Folder)
         -> Result<MessageId, StoreError>;
+    fn quota_room(&self, account: &Account) -> Result<Option<u64>, StoreError>; // default: no quota
     fn lock_maildrop(&self, account: &Account) -> Result<Box<dyn Maildrop>, StoreError>;
 }
 ```
@@ -195,6 +196,22 @@ What building it changed in the proposal:
   `mxkit_host::STATE_LOCK_RELEASED_BY_KERNEL` says which a build is: servers should log it at start. A build without
   the lock on Unix warns when it is compiled, and `tests/lock_mode.rs` fails where the compiler had `try_lock` and
   the build chose otherwise.
+- **A byte quota is the store's, and only for what a reader adds** (imapkit D9). `DirMailStore::with_byte_quota` gives
+  every account the same one; there is none by default, and it is not a field of `Limits`, which callers build whole.
+  `append`, `copy_to` and `copy_to_from` answer `StoreError::OverQuota` for a message that would take the account past
+  it, checked and published under the account's lock. What is used is the size of every file of `new` with a message
+  name, listed or not, known to the state or not: the state file keeps no sizes and the delivery writer adds files
+  without asking, so each such write looks at the directory once. `MailStore::quota_room` (default `None`) lets a
+  server refuse a message before it reads it. An account over its quota loses nothing: it is read, flagged, moved and
+  emptied as before. A move adds nothing and is never refused.
+- **The quota does not stop delivery.** This store does not deliver; `smtpkit-server`'s `DirStore` writes the delivery
+  store in its own process, so no lock here can hold it off, and mail keeps arriving for a full account. To refuse it
+  there, `DirStore` has to count a mailbox's `new` itself and answer `452 4.2.2` (RFC 5321 section 4.2.2; RFC 3463
+  section 3.3: mailbox full, a persistent transient failure), so that the sender keeps the message and tries again;
+  `552 5.2.2` would give it up although the owner can make room, and a message larger than the whole quota is the
+  permanent `5.2.3`. Over SMTP one reply covers every recipient of the data, so a full mailbox is best refused at
+  `RCPT`; over LMTP each recipient is answered alone. None of that is built: today `smtpkit-server` knows no quota, and
+  its `StoreError` has no variant for it (every failure to store is `451 4.3.0`).
 - **A batch removal and a kept state.** `Maildrop::remove_many` removes a list of messages with one write of the
   state and one sync of the mailbox directory: the files go first, then the state is saved, so a crash leaves records
   of files that are gone (a scan drops them) and never a deleted message that comes back, and no counter goes down.
