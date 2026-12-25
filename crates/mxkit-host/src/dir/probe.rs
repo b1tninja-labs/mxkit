@@ -164,6 +164,29 @@ pub(super) fn at_expunge_window(local: &str) {
     }
 }
 
+static QUOTA_WINDOWS: Mutex<Vec<(String, Window)>> = Mutex::new(Vec::new());
+
+/// Run `hook` after each time a write of the account with this local part has found room in its quota and
+/// before it publishes. Tests use a local part of their own.
+pub(super) fn on_quota_window(local: &str, hook: impl Fn() + Send + Sync + 'static) {
+    QUOTA_WINDOWS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push((local.to_owned(), Arc::new(hook)));
+}
+
+pub(super) fn at_quota_window(local: &str) {
+    let hook = QUOTA_WINDOWS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find(|(l, _)| l == local)
+        .map(|(_, h)| Arc::clone(h));
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
 /// Make the first name tried for a staged file on this thread this one, as two writers that drew alike would.
 pub(super) fn force_staging_name(name: Option<&'static str>) {
     STAGING_NAME.with(|n| n.set(name));

@@ -732,3 +732,5 @@ impl DirMailStore {
 mod write;
 
 mod scoped;
+
+mod quota;

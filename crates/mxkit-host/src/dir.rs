@@ -16,6 +16,11 @@
 //! (a lost state file leaves them), which is neither listed nor given to the inbox, but counted by
 //! [`DirMailStore::orphaned`] and filed by [`DirMailStore::recover_orphans`]. A `validity` file next to the state
 //! file keeps UIDVALIDITY from going back if the state file is lost.
+//!
+//! A byte quota ([`DirMailStore::with_byte_quota`]) bounds what `append` and the copies may add to an account.
+//! What counts is every file of `new` with a message name, delivered mail included, measured by one look at the
+//! directory for each write under the account's lock; nothing is kept between calls, because the delivery
+//! writer adds files without asking. Delivery itself is not this store's and is not limited by it.
 
 mod delivered;
 #[cfg(test)]
@@ -83,6 +88,9 @@ struct Inner {
     accounts: Mutex<Table>,
     /// Accounts whose state is kept in memory without a held maildrop, at most [`IDLE_KEPT`].
     idle_kept: Arc<AtomicUsize>,
+    /// The most octets of messages an account may hold for `append` and the copies to add to it; `u64::MAX`
+    /// for no quota.
+    byte_quota: AtomicU64,
     /// Counts the files this process makes in the delivery store: part of their names, and so unique.
     made: AtomicU64,
     /// The most octets one `append` keeps; [`MAX_APPEND_BYTES`] unless a test says otherwise.
@@ -240,6 +248,7 @@ impl DirMailStore {
                 prunes: 0,
             }),
             idle_kept: Arc::new(AtomicUsize::new(0)),
+            byte_quota: AtomicU64::new(u64::MAX),
             made: AtomicU64::new(0),
             append_cap: AtomicU64::new(MAX_APPEND_BYTES as u64),
             swept: Mutex::new(HashMap::new()),
@@ -248,6 +257,23 @@ impl DirMailStore {
 }
 
 impl DirMailStore {
+    /// Give every account a quota of `bytes` octets of messages; `u64::MAX` is no quota, which is the default.
+    /// It is the store's, so every clone of it has the same one.
+    ///
+    /// [`append`](MailStore::append), [`copy_to`](MailStore::copy_to) and
+    /// [`copy_to_from`](MailStore::copy_to_from) answer [`StoreError::OverQuota`] for a message that would take
+    /// the account past it, checked under the account's lock; an account may reach it exactly. Nothing else is
+    /// refused: an account that is over (delivered mail, a smaller quota than before) is listed, read, flagged,
+    /// moved and deleted as before.
+    ///
+    /// The lock is this process's. Another process that writes the delivery store (the delivery writer, or a
+    /// second server with a state directory of its own) is counted by what it has written and is not held off.
+    #[must_use]
+    pub fn with_byte_quota(self, bytes: u64) -> Self {
+        self.0.byte_quota.store(bytes, Ordering::Relaxed);
+        self
+    }
+
     /// How many files of the account's mailbox were made by [`append`](MailStore::append) or
     /// [`copy_to`](MailStore::copy_to) and are named by no record of the state: what a lost state file leaves
     /// (see the module documentation). They are not listed, and they are not given to the inbox. An account
@@ -505,6 +531,35 @@ impl Inner {
                 return Err(StoreError::TooManyMessages);
             }
         }
+        Ok(())
+    }
+
+    /// The octets the account may still add, or `None` without a quota.
+    fn room(&self, account: &Account, check_names: bool) -> Result<Option<u64>, StoreError> {
+        let quota = self.byte_quota.load(Ordering::Relaxed);
+        if quota == u64::MAX {
+            return Ok(None);
+        }
+        let used = self.store.usage(account, check_names)?;
+        Ok(Some(quota.saturating_sub(used)))
+    }
+
+    /// That `incoming` more octets fit the quota. For one who holds the account's lock and publishes before
+    /// letting it go: otherwise two writers could each find room for themselves.
+    fn check_quota(
+        &self,
+        account: &Account,
+        check_names: bool,
+        incoming: u64,
+    ) -> Result<(), StoreError> {
+        if self
+            .room(account, check_names)?
+            .is_some_and(|room| incoming > room)
+        {
+            return Err(StoreError::OverQuota);
+        }
+        #[cfg(test)]
+        probe::at_quota_window(account.local());
         Ok(())
     }
 
@@ -785,6 +840,8 @@ impl MailStore for DirMailStore {
             // The folder may have gone while the data was read. The staged file removes itself on an error.
             let to = cx.state.folder(folder)?;
             self.0.make_room(account, cx.state)?;
+            self.0
+                .check_quota(account, !*cx.names_checked, staged.size)?;
             let id = self.0.publish(account, cx, staged, to, flags, None)?;
             // Saved already, before the file took its name.
             Ok((id, false))
@@ -815,6 +872,7 @@ impl MailStore for DirMailStore {
             *cx.names_checked = true;
             // The copy is as long as the original is: no more is read.
             let size = source.metadata()?.len();
+            self.0.check_quota(account, !*cx.names_checked, size)?;
             let sweep = self.0.sweep_due(account);
             let staged = self
                 .0
@@ -1060,6 +1118,7 @@ impl MailStore for DirMailStore {
             let mut source = self.0.store.read(account, &file, !*cx.names_checked)?;
             *cx.names_checked = true;
             let size = source.metadata()?.len();
+            self.0.check_quota(account, !*cx.names_checked, size)?;
             let sweep = self.0.sweep_due(account);
             let staged = self
                 .0
@@ -1082,6 +1141,10 @@ impl MailStore for DirMailStore {
         only: Option<&[MessageId]>,
     ) -> Result<Vec<MessageId>, StoreError> {
         self.0.expunge(account, folder, only, false)
+    }
+
+    fn quota_room(&self, account: &Account) -> Result<Option<u64>, StoreError> {
+        self.0.room(account, true)
     }
 
     fn lock_maildrop(&self, account: &Account) -> Result<Box<dyn Maildrop>, StoreError> {

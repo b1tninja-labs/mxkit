@@ -260,6 +260,35 @@ impl Delivered {
         Ok(Some(found))
     }
 
+    /// Octets of every file of the mailbox that has a message name: what was delivered and what `append` and
+    /// `copy_to` made, listed or not, known to the state or not. Staged files are not messages yet and do not
+    /// count. A mailbox that is not there holds nothing. One look at the directory; nothing is kept.
+    pub(super) fn usage(&self, account: &Account, check_names: bool) -> Result<u64, StoreError> {
+        let Some(directory) = self.mailbox(account, check_names)? else {
+            return Ok(0);
+        };
+        let mut octets = 0_u64;
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            if !entry.file_name().to_str().is_some_and(is_message_name) {
+                continue;
+            }
+            // Neither call follows a link.
+            match entry.file_type().and_then(|t| {
+                if t.is_file() {
+                    entry.metadata().map(|m| m.len())
+                } else {
+                    Ok(0)
+                }
+            }) {
+                Ok(size) => octets = octets.saturating_add(size),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(octets)
+    }
+
     /// A message, opened for reading. `check_names` is as for [`mailbox`](Self::mailbox).
     pub(super) fn read(
         &self,

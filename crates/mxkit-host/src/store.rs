@@ -45,6 +45,9 @@ pub enum StoreError {
     InvalidMessage,
     /// The account has as many messages as the store lists, and takes no more.
     TooManyMessages,
+    /// The message would put the account over its byte quota. What is there stays: it can be read, flagged,
+    /// moved and deleted, and deleting makes room.
+    OverQuota,
     /// The file system refused.
     Io(io::ErrorKind),
 }
@@ -68,6 +71,7 @@ impl fmt::Display for StoreError {
             Self::TooLarge => "the message is too large",
             Self::InvalidMessage => "the message cannot be kept",
             Self::TooManyMessages => "too many messages",
+            Self::OverQuota => "the account is over its quota",
             Self::Io(kind) => return write!(f, "the mail store failed: {kind}"),
         })
     }
@@ -424,8 +428,8 @@ pub trait MailStore: Send + Sync {
     /// # Errors
     ///
     /// [`StoreError::NoSuchMessage`] unless the message is in `from` now, [`StoreError::NoSuchFolder`] when
-    /// either folder does not exist, [`StoreError::TooManyMessages`], [`StoreError::NotSupported`], or another
-    /// [`StoreError`].
+    /// either folder does not exist, [`StoreError::TooManyMessages`], [`StoreError::OverQuota`],
+    /// [`StoreError::NotSupported`], or another [`StoreError`].
     fn copy_to_from(
         &self,
         account: &Account,
@@ -487,7 +491,7 @@ pub trait MailStore: Send + Sync {
     /// # Errors
     ///
     /// [`StoreError::NoSuchMessage`], [`StoreError::NoSuchFolder`], [`StoreError::TooManyMessages`],
-    /// [`StoreError::NotSupported`], or another [`StoreError`].
+    /// [`StoreError::OverQuota`], [`StoreError::NotSupported`], or another [`StoreError`].
     fn copy_to(
         &self,
         account: &Account,
@@ -521,8 +525,8 @@ pub trait MailStore: Send + Sync {
     /// # Errors
     ///
     /// [`StoreError::NoSuchFolder`], [`StoreError::TooLarge`], [`StoreError::InvalidMessage`],
-    /// [`StoreError::TooManyMessages`], [`StoreError::NotSupported`], [`StoreError::Io`] for a failure of
-    /// `data`, or another [`StoreError`].
+    /// [`StoreError::TooManyMessages`], [`StoreError::OverQuota`], [`StoreError::NotSupported`],
+    /// [`StoreError::Io`] for a failure of `data`, or another [`StoreError`].
     fn append(
         &self,
         account: &Account,
@@ -564,6 +568,24 @@ pub trait MailStore: Send + Sync {
     ) -> Result<Vec<MessageId>, StoreError> {
         let _ = (account, folder, only);
         Err(StoreError::NotSupported)
+    }
+
+    /// How many octets of messages the account may still add with [`append`](Self::append),
+    /// [`copy_to`](Self::copy_to) or [`copy_to_from`](Self::copy_to_from) before the store answers
+    /// [`StoreError::OverQuota`]: `None` when the store has no byte quota. `Some(0)` when the account is at its
+    /// quota or over it.
+    ///
+    /// It is what was true when it was asked, for refusing early (a message not yet read from a peer). The
+    /// methods that add a message check again under the account's lock, and only their answer counts.
+    ///
+    /// The default answers `Ok(None)`: a store that keeps no quota.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`].
+    fn quota_room(&self, account: &Account) -> Result<Option<u64>, StoreError> {
+        let _ = account;
+        Ok(None)
     }
 
     /// Take the exclusive-access lock a POP3 session holds on the maildrop (RFC 1939 section 4), which is the
