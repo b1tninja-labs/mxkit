@@ -28,4 +28,4 @@ jobs:
       # Path dependencies are taken from beside this repository.
       - run: for r in cryptokit; do git clone --depth 1 https://github.com/b1tninja-labs/$r ../$r; done
       - uses: dtolnay/rust-toolchain@1.85
-      - run: cargo test
+      - run: cargo +1.85 test
