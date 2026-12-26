@@ -204,14 +204,12 @@ What building it changed in the proposal:
   without asking, so each such write looks at the directory once. `MailStore::quota_room` (default `None`) lets a
   server refuse a message before it reads it. An account over its quota loses nothing: it is read, flagged, moved and
   emptied as before. A move adds nothing and is never refused.
-- **The quota does not stop delivery.** This store does not deliver; `smtpkit-server`'s `DirStore` writes the delivery
-  store in its own process, so no lock here can hold it off, and mail keeps arriving for a full account. To refuse it
-  there, `DirStore` has to count a mailbox's `new` itself and answer `452 4.2.2` (RFC 5321 section 4.2.2; RFC 3463
-  section 3.3: mailbox full, a persistent transient failure), so that the sender keeps the message and tries again;
-  `552 5.2.2` would give it up although the owner can make room, and a message larger than the whole quota is the
-  permanent `5.2.3`. Over SMTP one reply covers every recipient of the data, so a full mailbox is best refused at
-  `RCPT`; over LMTP each recipient is answered alone. None of that is built: today `smtpkit-server` knows no quota, and
-  its `StoreError` has no variant for it (every failure to store is `451 4.3.0`).
+- **This quota does not stop delivery; `smtpkit-server` has its own.** This store does not deliver; `smtpkit-server`'s
+  `DirStore` writes the delivery store in its own process. Its `max-account-bytes` (`DirStore::with_byte_quota`) counts
+  a mailbox's `new` the same way and refuses mail that would take it past the quota: `452 4.2.2` (mailbox full, try
+  later) at `RCPT` or at the end of the data, and `552 5.2.3` for a message larger than the whole quota. The notices the
+  server writes to its own users are not refused. An operator sets both settings alike. No lock is shared between the
+  two processes, so a delivery and an `APPEND` or copy at the same moment can both find the same room.
 - **A batch removal and a kept state.** `Maildrop::remove_many` removes a list of messages with one write of the
   state and one sync of the mailbox directory: the files go first, then the state is saved, so a crash leaves records
   of files that are gone (a scan drops them) and never a deleted message that comes back, and no counter goes down.
