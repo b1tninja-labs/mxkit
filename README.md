@@ -9,7 +9,7 @@ What the mail protocol kits share, in Rust: no `unsafe`, no third-party dependen
 | `mxkit-sasl` | SASL: PLAIN, EXTERNAL, ANONYMOUS, OAUTHBEARER, SCRAM-SHA-1 and SCRAM-SHA-256, the older LOGIN, XOAUTH2 and CRAM-MD5 as clients, the choice among them, and SASLprep |
 | `mxkit-host` | what a server asks of its host: the `Identity` and `MailStore` traits, `UsersFile` over the users file of `smtpkit-server`, and a store over the `smtpkit` delivery store. Uses files and the clock, opens no socket; no protocol crate depends on it (`docs/host-layers.md`) |
 
-Not published. `ROADMAP.md` says what is built (146 rows, none open) and the choices still with the owner. Siblings:
+Not published. `ROADMAP.md` says what is built (214 rows, none open) and the choices still with the owner. Siblings:
 `smtpkit`, `pop3kit`, `imapkit`, and `mxweb` (a webmail plan).
 
 `Selector` never picks LOGIN, XOAUTH2 or CRAM-MD5 unless the caller allows it. CRAM-MD5 also needs the cargo feature
@@ -23,6 +23,8 @@ The SASLprep tables are generated, from the repository root, with
 
 `mxkit_message::builder` writes a message with text, HTML, attachments and inline images, and returns the envelope
 to send it with, `Bcc` recipients included. The date, the `Message-ID` and the boundary seed come from the caller.
+It also writes `Sender`, `In-Reply-To` and `References` (`Thread::reply_to` derives the last two from the
+message being answered) and extra header fields such as `List-Unsubscribe`.
 The example is in the module documentation (`cargo doc -p mxkit-message --open`). Sending it is `smtpkit`'s job.
 
 ## Develop

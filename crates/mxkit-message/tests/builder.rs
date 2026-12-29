@@ -4,13 +4,14 @@ use std::fmt::Write as _;
 
 use mxkit_message::address::{AddrSpec, MailboxError, parse_address_list};
 use mxkit_message::builder::{
-    Attachment, BuildError, Built, Contact, Draft, Inline, MAX_CONTACTS, MAX_CONTENT,
-    MAX_FILE_NAME, MAX_ID, MAX_PARTS, MAX_SUBJECT,
+    Attachment, BuildError, Built, Contact, Draft, ExtraField, Inline, MAX_CONTACTS, MAX_CONTENT,
+    MAX_EXTRA_FIELDS, MAX_EXTRA_OCTETS, MAX_FILE_NAME, MAX_ID, MAX_PARTS, MAX_REFERENCE_ID,
+    MAX_REFERENCES, MAX_SUBJECT, Thread,
 };
 use mxkit_message::date::{DateTime, parse_date_time};
 use mxkit_message::encoded_word::decode_unstructured;
-use mxkit_message::header::{Limits, parse};
-use mxkit_message::id::parse_message_id;
+use mxkit_message::header::{Field, Limits, WriteError, parse};
+use mxkit_message::id::{parse_message_id, parse_message_ids};
 use mxkit_message::mime::{Disposition, DispositionType};
 use mxkit_message::multipart::{Entity, EntityLimits};
 use mxkit_message::occurrence::check_occurrences;
@@ -476,11 +477,314 @@ fn debug_output_holds_no_address_or_content() {
         name: Some("private"),
         data: b"private",
     });
+    d.sender = Some(contact(Some("Hidden"), "secret@example.com"));
+    d.in_reply_to.push("private@x");
+    d.references.push("private@x");
+    d.extra_fields.push(extra("X-Private", "private"));
+    let thread = Thread {
+        in_reply_to: vec!["private@x".into()],
+        references: vec!["private@x".into()],
+    };
     let mut shown = format!("{d:?} {:?} {:?} {:?}", d.from, d.attachments, d.inline);
+    write!(shown, "{thread:?} {:?} {:?}", d.sender, d.extra_fields).unwrap();
     d.html = Some("private");
     let built = d.build().unwrap();
     write!(shown, "{built:?} {:?}", built.envelope).unwrap();
-    for hidden in ["private", "secret", "Hidden", "ada", "bob", "112, 114"] {
+    for hidden in [
+        "private", "Private", "secret", "Hidden", "ada", "bob", "112, 114",
+    ] {
         assert!(!shown.contains(hidden), "{hidden} in {shown}");
     }
+}
+
+fn extra<'a>(name: &'a str, value: &'a str) -> ExtraField<'a> {
+    ExtraField { name, value }
+}
+
+fn ids(entity: &Entity<'_>, name: &str) -> Vec<String> {
+    parse_message_ids(&value(entity, name), &ListLimits::default())
+        .unwrap()
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+#[test]
+fn a_reply_names_what_it_answers() {
+    let long = format!("{}@[192.0.2.1]", "r".repeat(300));
+    let mut d = draft();
+    let built = d.build().unwrap();
+    assert!(!has(&read(&built), "In-Reply-To"));
+    assert!(!has(&read(&built), "References"));
+
+    d.in_reply_to.push("2.b@example.net");
+    d.references = vec!["1.a@example.net", &long, "2.b@example.net"];
+    let built = d.build().unwrap();
+    check_lines(&built.message, 998);
+    let root = read(&built);
+    assert_eq!(check_occurrences(&root.header), []);
+    assert_eq!(value(&root, "In-Reply-To"), b"<2.b@example.net>");
+    assert_eq!(ids(&root, "References"), d.references);
+
+    // The longest identifier fits on a line of its own.
+    let longest = format!("{}@b", "a".repeat(MAX_REFERENCE_ID - 2));
+    let mut d = draft();
+    d.in_reply_to = vec![&longest];
+    check_lines(&d.build().unwrap().message, 998);
+}
+
+#[test]
+fn referenced_identifiers_are_checked_and_bounded() {
+    let longer = format!("{}@b", "a".repeat(MAX_REFERENCE_ID - 1));
+    for bad in [
+        "",
+        "a",
+        "@b",
+        "a@",
+        "a@b@c",
+        "a b@c",
+        "<a@b>",
+        "a@b>\r\nBcc: x@y",
+        "a\r@b",
+        "a\0@b",
+        "\"a b\"@c",
+        "\u{e9}@b",
+        "a@\u{e9}",
+        "a@[b",
+        "a@[b c]",
+        "a@[b]c]",
+        &longer,
+    ] {
+        let mut d = draft();
+        d.in_reply_to.push(bad);
+        assert_eq!(d.build(), Err(BuildError::Reference), "{bad:?}");
+        d.in_reply_to.clear();
+        d.references = vec!["ok@x", bad];
+        assert_eq!(d.build(), Err(BuildError::Reference), "{bad:?}");
+    }
+    let limit = MAX_REFERENCES;
+    let mut d = draft();
+    d.references = vec!["a@b"; MAX_REFERENCES];
+    d.in_reply_to = d.references.clone();
+    check_lines(&d.build().unwrap().message, 78);
+    d.references.push("a@b");
+    assert_eq!(d.build(), Err(BuildError::TooManyReferences { limit }));
+    d.references.pop();
+    d.in_reply_to.push("a@b");
+    assert_eq!(d.build(), Err(BuildError::TooManyReferences { limit }));
+
+    let long = format!("{}@b", "a".repeat(900));
+    let mut d = draft();
+    d.references = vec![&long; 80];
+    assert_eq!(
+        d.build(),
+        Err(BuildError::ReferencesTooLong { limit: 64 * 1024 })
+    );
+}
+
+#[test]
+fn a_thread_is_derived_from_the_parent() {
+    let thread = |fields: &str| {
+        let text = format!("{fields}\r\n");
+        let (header, _) = parse(text.as_bytes(), &Limits::default()).unwrap();
+        let thread = Thread::reply_to(&header);
+        // Whatever was derived can be written.
+        let mut d = draft();
+        d.set_thread(&thread);
+        d.build().unwrap();
+        (thread.in_reply_to.join(" "), thread.references.join(" "))
+    };
+    let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+
+    assert_eq!(thread(""), pair("", ""));
+    assert_eq!(thread("Message-ID: <3@x>\r\n"), pair("3@x", "3@x"));
+    assert_eq!(
+        thread(
+            "Message-ID: <3@x>\r\nIn-Reply-To: <9@x>\r\nReferences: <1@x>\r\n <2@[192.0.2.1]>\r\n"
+        ),
+        pair("3@x", "1@x 2@[192.0.2.1] 3@x")
+    );
+    // Without `References`, a single `In-Reply-To` identifier stands in, and two do not.
+    assert_eq!(
+        thread("Message-ID: <3@x>\r\nIn-Reply-To: Ada's note <2@x>\r\n"),
+        pair("3@x", "2@x 3@x")
+    );
+    assert_eq!(
+        thread("Message-ID: <3@x>\r\nIn-Reply-To: <1@x> <2@x>\r\n"),
+        pair("3@x", "3@x")
+    );
+    // No `Message-ID`, no `In-Reply-To`.
+    assert_eq!(thread("References: <1@x> <2@x>\r\n"), pair("", "1@x 2@x"));
+    // What cannot be trusted or written is left out.
+    assert_eq!(
+        thread("Message-ID: <3@x>\r\nMessage-ID: <4@x>\r\nReferences: <1@x>\r\n"),
+        pair("", "1@x")
+    );
+    assert_eq!(
+        thread(
+            "Message-ID: junk\r\nReferences: <1@x> <\"a b\"@x> <\u{e9}@x> <2@x>\r\nIn-Reply-To: <9@x>\r\n"
+        ),
+        pair("", "1@x 2@x")
+    );
+    assert_eq!(
+        thread("Message-ID: <3@x>\r\nReferences: <1@x>, <2@x>\r\nIn-Reply-To: <9@x>\r\n"),
+        pair("3@x", "3@x")
+    );
+    assert_eq!(
+        thread("Message-ID: <3@x>\r\nReferences: <1@x>\r\nReferences: <2@x>\r\n"),
+        pair("3@x", "3@x")
+    );
+
+    // A long conversation keeps its root and the newest.
+    let many = (0..1500).fold(String::new(), |all, n| all + &format!("\r\n <{n}@x>"));
+    let (_, references) = thread(&format!("Message-ID: <new@x>\r\nReferences:{many}\r\n"));
+    let references: Vec<&str> = references.split(' ').collect();
+    assert_eq!(references.len(), MAX_REFERENCES);
+    assert_eq!(references[..2], ["0@x", "1402@x"]);
+    assert_eq!(references[MAX_REFERENCES - 2..], ["1499@x", "new@x"]);
+
+    // So does one that is long in octets.
+    let many = (0..80).fold(String::new(), |all, n| {
+        all + &format!("\r\n <{n}.{}@x>", "a".repeat(900))
+    });
+    let (_, references) = thread(&format!("References:{many}\r\n"));
+    let references: Vec<&str> = references.split(' ').collect();
+    assert!(references.len() < 80);
+    assert!(references[0].starts_with("0."));
+    assert!(references.last().unwrap().starts_with("79."));
+}
+
+#[test]
+fn a_sender_is_written_when_it_is_not_the_author() {
+    let mut d = draft();
+    d.sender = Some(contact(Some("Sec"), "secretary@example.org"));
+    let built = d.build().unwrap();
+    let root = read(&built);
+    assert_eq!(check_occurrences(&root.header), []);
+    let list = parse_address_list(&value(&root, "Sender"), &ListLimits::default()).unwrap();
+    assert_eq!(
+        list[0].mailboxes()[0].address,
+        address("secretary@example.org")
+    );
+    assert_eq!(built.envelope.sender, address("secretary@example.org"));
+    assert_eq!(built.envelope.recipients, [address("bob@example.net")]);
+
+    d.sender = Some(contact(Some("Ada at work"), "ada@EXAMPLE.org"));
+    let built = d.build().unwrap();
+    assert!(!has(&read(&built), "Sender"));
+    assert_eq!(built.envelope.sender, address("ada@example.org"));
+    // Not written, and checked all the same.
+    d.sender = Some(contact(Some("a\nb"), "ada@example.org"));
+    assert_eq!(
+        d.build(),
+        Err(BuildError::Mailbox(MailboxError::ForbiddenCharacter))
+    );
+
+    d.sender = Some(contact(None, "j\u{f6}rg@example.org"));
+    let built = d.build().unwrap();
+    assert!(built.envelope.smtputf8);
+    assert!(has(&read(&built), "Sender"));
+}
+
+#[test]
+fn extra_fields_are_written_and_folded() {
+    let unsubscribe = "<https://example.org/u?list=announce&member=0123456789abcdef>, \
+                       <mailto:leave@example.org?subject=unsubscribe>";
+    let unfoldable = "x".repeat(900);
+    let mut d = draft();
+    // A non-ASCII address makes the header UTF-8, not the extra values.
+    d.cc.push(contact(None, "carl@example.org"));
+    d.extra_fields = vec![
+        extra("List-Unsubscribe", unsubscribe),
+        extra("X-Trace", &unfoldable),
+        extra("Comments", "one"),
+        extra("Comments", "two\ttabbed"),
+        extra("Contents", ""),
+    ];
+    let built = d.build().unwrap();
+    check_lines(&built.message, 998);
+    let root = read(&built);
+    assert_eq!(value(&root, "List-Unsubscribe"), unsubscribe.as_bytes());
+    assert_eq!(value(&root, "X-Trace"), unfoldable.as_bytes());
+    let comments: Vec<Vec<u8>> = root.header.get_all("Comments").map(Field::value).collect();
+    assert_eq!(comments, [&b"one"[..], b"two\ttabbed"]);
+    assert!(has(&root, "Contents"));
+    let raw = root.header.get_unique("List-Unsubscribe").unwrap().unwrap();
+    for line in raw.raw().split_inclusive(|&b| b == b'\n') {
+        assert!(line.len() <= 80);
+    }
+}
+
+#[test]
+fn extra_fields_cannot_inject_or_replace() {
+    let refused = |name: &str, value: &str| {
+        let mut d = draft();
+        d.extra_fields.push(extra(name, value));
+        d.build().expect_err("refused")
+    };
+    for name in [
+        "Date",
+        "From",
+        "sender",
+        "Reply-To",
+        "TO",
+        "Cc",
+        "bCc",
+        "Subject",
+        "Message-Id",
+        "In-Reply-To",
+        "references",
+        "MIME-Version",
+        "Content-Type",
+        "content-transfer-encoding",
+        "CONTENT-ID",
+        "Content-Anything",
+    ] {
+        assert_eq!(refused(name, "v"), BuildError::ReservedFieldName, "{name}");
+    }
+    let name = BuildError::Field(WriteError::Name);
+    for bad in [
+        "", "a b", "a:", "Bcc ", "Bcc: x@y", "a\r\nBcc", "a\n", "a\0", "\u{e9}",
+    ] {
+        assert_eq!(refused(bad, "v"), name, "{bad:?}");
+    }
+    let control = BuildError::Field(WriteError::ForbiddenCharacter);
+    for bad in [
+        "a\rb",
+        "a\nb",
+        "a\0b",
+        "a\r\n b",
+        "a\r\nBcc: x@example.org",
+        "a\x7f",
+        "a\x1b",
+    ] {
+        assert_eq!(refused("X-A", bad), control, "{bad:?}");
+    }
+    assert_eq!(
+        refused("X-A", "caf\u{e9}"),
+        BuildError::Field(WriteError::NonAscii)
+    );
+    let too_long = BuildError::Field(WriteError::LineTooLong);
+    assert_eq!(refused("X-A", &"x".repeat(998)), too_long);
+    assert_eq!(refused(&"n".repeat(998), ""), too_long);
+
+    let mut d = draft();
+    d.extra_fields = vec![extra("X-A", "v"); MAX_EXTRA_FIELDS];
+    d.build().unwrap();
+    d.extra_fields.push(extra("X-A", "v"));
+    assert_eq!(
+        d.build(),
+        Err(BuildError::TooManyExtraFields {
+            limit: MAX_EXTRA_FIELDS
+        })
+    );
+    let big = "x ".repeat(MAX_EXTRA_OCTETS / 2);
+    let mut d = draft();
+    d.extra_fields = vec![extra("X-A", &big)];
+    assert_eq!(
+        d.build(),
+        Err(BuildError::ExtraFieldsTooLarge {
+            limit: MAX_EXTRA_OCTETS
+        })
+    );
 }

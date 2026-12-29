@@ -1,8 +1,9 @@
 //! Building a whole message (RFC 5322 with MIME) and the envelope that sends it.
 //!
-//! A [`Draft`] holds the addresses, the subject, a plain text body, an HTML body, attachments and the parts the
-//! HTML refers to by `Content-ID`. [`Draft::build`] writes the message and returns it with an [`Envelope`]: the
-//! sender and every recipient, `Bcc` included, for the transport to use. There is no `Bcc` field in the message.
+//! A [`Draft`] holds the addresses, the subject, a plain text body, an HTML body, attachments, the parts the
+//! HTML refers to by `Content-ID`, the identifiers of the messages replied to and any further header fields.
+//! [`Draft::build`] writes the message and returns it with an [`Envelope`]: the sender and every recipient, `Bcc`
+//! included, for the transport to use. There is no `Bcc` field in the message.
 //!
 //! This crate has no clock and no random source: the date, the message identifier and the boundary seed come from
 //! the caller.
@@ -19,6 +20,39 @@
 //! * A message of a single text part ends with CRLF, which is added when the text does not end with a line break.
 //! * Non-ASCII names and subjects become encoded words (RFC 2047), non-ASCII file names extended parameters
 //!   (RFC 2231).
+//!
+//! # Replies
+//!
+//! [`Thread::reply_to`] derives `In-Reply-To` and `References` from the header of the message being answered
+//! (RFC 5322 section 3.6.4):
+//!
+//! ```
+//! # use mxkit_message::address::AddrSpec;
+//! # use mxkit_message::builder::{Contact, Draft, Thread};
+//! # use mxkit_message::date::DateTime;
+//! use mxkit_message::header::{Limits, parse};
+//!
+//! let parent = b"Message-ID: <2@example.net>\r\nReferences: <1@example.org>\r\n\r\n";
+//! let (header, _) = parse(parent, &Limits::default()).unwrap();
+//! let thread = Thread::reply_to(&header);
+//! assert_eq!(thread.in_reply_to, ["2@example.net"]);
+//! assert_eq!(thread.references, ["1@example.org", "2@example.net"]);
+//!
+//! # let from = Contact::new(None, AddrSpec::new("ada", "example.org").unwrap());
+//! # let date = DateTime::from_unix_seconds(1_798_448_400, 0).unwrap();
+//! let mut draft = Draft::new(from, date, "3@example.org", 1);
+//! # draft.to.push(Contact::new(None, AddrSpec::new("bob", "example.net").unwrap()));
+//! draft.set_thread(&thread);
+//! # draft.build().unwrap();
+//! ```
+//!
+//! # Further header fields
+//!
+//! [`Draft::extra_fields`] takes fields such as `List-Unsubscribe` (RFC 2369 section 3.2). A value is written as
+//! given, folded at its white space, so it has to be US-ASCII already: encode other text first, as the syntax of
+//! that field allows. Refused are CR, LF, NUL and other controls, a name that is not a field name, a stretch that
+//! cannot be folded within 998 octets, and every name this module writes itself, `Bcc` and all of `Content-*`
+//! included.
 //!
 //! # Sending
 //!
@@ -59,7 +93,8 @@ use crate::address::{AddrSpec, MailboxError, write_mailbox};
 use crate::charset::Charset;
 use crate::date::DateTime;
 use crate::encoded_word;
-use crate::header::{self, write_field};
+use crate::header::{self, Header, write_field};
+use crate::id::{MessageId, parse_message_id, parse_message_ids};
 use crate::mime::{self, compose_content_type, compose_disposition};
 use crate::multipart;
 use crate::structured::{self, ListLimits};
@@ -77,6 +112,31 @@ pub const MAX_SUBJECT: usize = 4096;
 pub const MAX_FILE_NAME: usize = 1024;
 /// Longest message identifier or content identifier, without angle brackets, in octets.
 pub const MAX_ID: usize = 250;
+/// Longest identifier in [`Draft::in_reply_to`] or [`Draft::references`], in octets: what still fits on a line of
+/// 998 with its brackets. These identifiers were made by others, so [`MAX_ID`] does not apply.
+pub const MAX_REFERENCE_ID: usize = 995;
+/// Most identifiers in each of `In-Reply-To` and `References`.
+pub const MAX_REFERENCES: usize = 100;
+/// Most [`Draft::extra_fields`].
+pub const MAX_EXTRA_FIELDS: usize = 100;
+/// Most octets of the names and values of the extra fields together.
+pub const MAX_EXTRA_OCTETS: usize = 64 * 1024;
+
+/// The names this module writes, or must never write (`Bcc`). `Content-*` is refused besides.
+const RESERVED: [&str; 12] = [
+    "Date",
+    "From",
+    "Sender",
+    "Reply-To",
+    "To",
+    "Cc",
+    "Bcc",
+    "Subject",
+    "Message-ID",
+    "In-Reply-To",
+    "References",
+    "MIME-Version",
+];
 
 /// The longest line a text body may have and still be written as it is.
 const MAX_PLAIN_LINE: usize = 78;
@@ -146,11 +206,115 @@ impl fmt::Debug for Inline<'_> {
     }
 }
 
+/// A header field chosen by the caller. See [`Draft::extra_fields`]. `Debug` shows neither part.
+#[derive(Clone, Copy)]
+pub struct ExtraField<'a> {
+    /// The field name, without the colon: printable US-ASCII with no space or colon (RFC 5322 section 3.6.8).
+    pub name: &'a str,
+    /// The field body, without the space after the colon and without folding: US-ASCII, spaces and tabs.
+    pub value: &'a str,
+}
+
+impl fmt::Debug for ExtraField<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExtraField").finish_non_exhaustive()
+    }
+}
+
+/// What `In-Reply-To` and `References` of a reply hold, without angle brackets. `Debug` shows counts only.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Thread {
+    /// The identifier of the message replied to.
+    pub in_reply_to: Vec<String>,
+    /// The identifiers of the conversation, oldest first.
+    pub references: Vec<String>,
+}
+
+impl fmt::Debug for Thread {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Thread")
+            .field("in_reply_to", &self.in_reply_to.len())
+            .field("references", &self.references.len())
+            .finish()
+    }
+}
+
+impl Thread {
+    /// Derive both fields for a reply to the message with this header, as RFC 5322 section 3.6.4 says:
+    /// `In-Reply-To` is its `Message-ID`; `References` is its `References`, or with none its `In-Reply-To` if that
+    /// holds exactly one identifier, followed by its `Message-ID`.
+    ///
+    /// The header is someone else's, so nothing in it makes this fail. A field that occurs twice or cannot be
+    /// parsed counts for nothing, and an identifier the builder would refuse (not US-ASCII, a quoted left side,
+    /// longer than [`MAX_REFERENCE_ID`]) is left out. A conversation too long for one field keeps its first
+    /// identifier and the newest ones. A field larger than a header section may be by default
+    /// ([`header::Limits::max_section`]) counts for nothing.
+    #[must_use]
+    pub fn reply_to(parent: &Header) -> Self {
+        let id = match parent.get_unique("Message-ID") {
+            Ok(Some(field)) => parse_message_id(&field.value(), &ListLimits::default())
+                .ok()
+                .and_then(|id| usable(&id)),
+            _ => None,
+        };
+        let mut references: Vec<String> = match parent.get_unique("References") {
+            Ok(Some(field)) => identifiers(&field.value())
+                .iter()
+                .filter_map(usable)
+                .collect(),
+            Ok(None) => match parent.get_unique("In-Reply-To") {
+                Ok(Some(field)) => match identifiers(&field.value()).as_slice() {
+                    [only] => usable(only).into_iter().collect(),
+                    _ => Vec::new(),
+                },
+                _ => Vec::new(),
+            },
+            Err(_) => Vec::new(),
+        };
+        references.extend(id.clone());
+        // Each identifier costs its brackets and a space besides.
+        let mut octets: usize = references.iter().map(|r| r.len() + 3).sum();
+        let mut dropped = 0;
+        while references.len() - dropped > MAX_REFERENCES
+            || octets > ListLimits::default().max_octets
+        {
+            octets -= references[1 + dropped].len() + 3;
+            dropped += 1;
+        }
+        if dropped > 0 {
+            references.drain(1..=dropped);
+        }
+        Self {
+            in_reply_to: id.into_iter().collect(),
+            references,
+        }
+    }
+}
+
+/// The identifiers of an `In-Reply-To` or `References` body, none if it cannot be parsed.
+fn identifiers(body: &[u8]) -> Vec<MessageId> {
+    let mut limits = ListLimits::default();
+    // More than one field written here may hold, so a long conversation is shortened afterwards rather than
+    // dropped: the bound is what a header section may hold by default.
+    limits.max_octets = header::Limits::default().max_section;
+    limits.max_entries = limits.max_octets;
+    parse_message_ids(body, &limits).unwrap_or_default()
+}
+
+/// The identifier as this module writes it, if it does.
+fn usable(id: &MessageId) -> Option<String> {
+    let text = id.to_string();
+    check_reference(&text).map(|()| text)
+}
+
 /// A message to be built. Fill in the public fields after [`Draft::new`]. `Debug` shows counts only.
 #[derive(Clone)]
 pub struct Draft<'a> {
-    /// The author, also the envelope sender.
+    /// The author, also the envelope sender unless there is a [`sender`](Self::sender).
     pub from: Contact<'a>,
+    /// The `Sender`: who transmits the message when that is not the author (RFC 5322 section 3.6.2). It becomes
+    /// the envelope sender. One with the address of `from` is not written, as that section asks.
+    pub sender: Option<Contact<'a>>,
     /// `To`.
     pub to: Vec<Contact<'a>>,
     /// `Cc`.
@@ -174,6 +338,13 @@ pub struct Draft<'a> {
     /// The `Message-ID`, `left@right` without angle brackets, two dot-atoms in US-ASCII. The caller makes it
     /// unique (RFC 5322 section 3.6.4).
     pub message_id: &'a str,
+    /// `In-Reply-To`: identifiers of the messages replied to, `left@right` without angle brackets. `left` is a
+    /// dot-atom, `right` a dot-atom or a literal in brackets, US-ASCII. Empty writes no field.
+    pub in_reply_to: Vec<&'a str>,
+    /// `References`, oldest first, in the same form. Empty writes no field.
+    pub references: Vec<&'a str>,
+    /// Further header fields, written in order after those of the message. A name may be given more than once.
+    pub extra_fields: Vec<ExtraField<'a>>,
     /// Goes into the multipart boundaries. Any number will do: the boundaries hold `=_`, which no body written
     /// here holds at the start of a line, whatever the seed. A random one keeps messages from looking alike.
     pub boundary_seed: u64,
@@ -185,6 +356,7 @@ impl<'a> Draft<'a> {
     pub fn new(from: Contact<'a>, date: DateTime, message_id: &'a str, boundary_seed: u64) -> Self {
         Self {
             from,
+            sender: None,
             to: Vec::new(),
             cc: Vec::new(),
             bcc: Vec::new(),
@@ -196,8 +368,18 @@ impl<'a> Draft<'a> {
             inline: Vec::new(),
             date,
             message_id,
+            in_reply_to: Vec::new(),
+            references: Vec::new(),
+            extra_fields: Vec::new(),
             boundary_seed,
         }
+    }
+
+    /// Put both lists of a [`Thread`] into [`in_reply_to`](Self::in_reply_to) and
+    /// [`references`](Self::references), replacing what they held.
+    pub fn set_thread(&mut self, thread: &'a Thread) {
+        self.in_reply_to = thread.in_reply_to.iter().map(String::as_str).collect();
+        self.references = thread.references.iter().map(String::as_str).collect();
     }
 
     /// Write the message and its envelope. With neither `text` nor `html` the body is an empty text.
@@ -218,6 +400,13 @@ impl<'a> Draft<'a> {
         let mut field = |name: &str, value: &str| write_field(&mut message, name, value, text);
         field("Date", &self.date.to_string())?;
         field("From", &mailboxes(core::slice::from_ref(&self.from))?)?;
+        if let Some(sender) = &self.sender {
+            // Checked even when it is not written.
+            let value = mailboxes(core::slice::from_ref(sender))?;
+            if self.transmitter().is_some() {
+                field("Sender", &value)?;
+            }
+        }
         for (name, list) in [
             ("Reply-To", &self.reply_to),
             ("To", &self.to),
@@ -238,7 +427,22 @@ impl<'a> Draft<'a> {
         }
         check_id(self.message_id).ok_or(BuildError::MessageId)?;
         field("Message-ID", &format!("<{}>", self.message_id))?;
-        field("MIME-Version", "1.0")?;
+        for (name, ids) in [
+            ("In-Reply-To", &self.in_reply_to),
+            ("References", &self.references),
+        ] {
+            if !ids.is_empty() {
+                field(name, &id_list(ids)?)?;
+            }
+        }
+        for extra in &self.extra_fields {
+            if is_reserved(extra.name) {
+                return Err(BuildError::ReservedFieldName);
+            }
+            // US-ASCII whatever the rest of the header holds.
+            write_field(&mut message, extra.name, extra.value, header::Text::Ascii)?;
+        }
+        write_field(&mut message, "MIME-Version", "1.0", text)?;
 
         let body = self.body()?;
         message.extend_from_slice(&body.header);
@@ -264,6 +468,26 @@ impl<'a> Draft<'a> {
         }
         if self.subject.len() > MAX_SUBJECT {
             return Err(BuildError::Subject);
+        }
+        if self.in_reply_to.len() > MAX_REFERENCES || self.references.len() > MAX_REFERENCES {
+            return Err(BuildError::TooManyReferences {
+                limit: MAX_REFERENCES,
+            });
+        }
+        if self.extra_fields.len() > MAX_EXTRA_FIELDS {
+            return Err(BuildError::TooManyExtraFields {
+                limit: MAX_EXTRA_FIELDS,
+            });
+        }
+        let extra = self
+            .extra_fields
+            .iter()
+            .flat_map(|e| [e.name.len(), e.value.len()])
+            .fold(0usize, usize::saturating_add);
+        if extra > MAX_EXTRA_OCTETS {
+            return Err(BuildError::ExtraFieldsTooLarge {
+                limit: MAX_EXTRA_OCTETS,
+            });
         }
         let content = [self.text, self.html]
             .iter()
@@ -297,13 +521,24 @@ impl<'a> Draft<'a> {
         if recipients.is_empty() {
             return Err(BuildError::NoRecipients);
         }
-        let sender = self.from.address.clone();
+        let sender = self.transmitter().unwrap_or(&self.from).address.clone();
         let smtputf8 =
             !is_ascii(&sender) || !recipients.iter().all(is_ascii) || !header_is_ascii(self);
         Ok(Envelope {
             sender,
             recipients,
             smtputf8,
+        })
+    }
+
+    /// The `sender`, when it is someone other than the author.
+    fn transmitter(&self) -> Option<&Contact<'a>> {
+        self.sender.as_ref().filter(|s| {
+            s.address.local_part() != self.from.address.local_part()
+                || !s
+                    .address
+                    .domain()
+                    .eq_ignore_ascii_case(self.from.address.domain())
         })
     }
 
@@ -391,6 +626,8 @@ impl fmt::Debug for Draft<'_> {
             .field("bcc", &self.bcc.len())
             .field("attachments", &self.attachments.len())
             .field("inline", &self.inline.len())
+            .field("references", &self.references.len())
+            .field("extra_fields", &self.extra_fields.len())
             .finish_non_exhaustive()
     }
 }
@@ -398,7 +635,8 @@ impl fmt::Debug for Draft<'_> {
 /// What a transport needs besides the message. `Debug` shows no address.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Envelope {
-    /// The reverse path: the address of `From`. Change it to have bounces go elsewhere.
+    /// The reverse path: the address of `Sender`, or without one of `From`. Change it to have bounces go
+    /// elsewhere.
     pub sender: AddrSpec,
     /// Everyone of `To`, `Cc` and `Bcc`, in that order, each address once.
     pub recipients: Vec<AddrSpec>,
@@ -465,6 +703,30 @@ pub enum BuildError {
     Subject,
     /// The message identifier is not `left@right` as [`Draft::message_id`] says.
     MessageId,
+    /// An identifier of `In-Reply-To` or `References` is not as [`Draft::in_reply_to`] says.
+    Reference,
+    /// More identifiers in one of those fields than [`MAX_REFERENCES`].
+    TooManyReferences {
+        /// The limit that was exceeded.
+        limit: usize,
+    },
+    /// One of those fields would be longer than the readers of this crate accept by default.
+    ReferencesTooLong {
+        /// The limit that was exceeded, in octets.
+        limit: usize,
+    },
+    /// An extra field has a name this module writes itself, `Bcc` or `Content-*`.
+    ReservedFieldName,
+    /// More extra fields than [`MAX_EXTRA_FIELDS`].
+    TooManyExtraFields {
+        /// The limit that was exceeded.
+        limit: usize,
+    },
+    /// The extra fields are larger than [`MAX_EXTRA_OCTETS`].
+    ExtraFieldsTooLarge {
+        /// The limit that was exceeded, in octets.
+        limit: usize,
+    },
     /// A content identifier is not `left@right` as [`Inline::content_id`] says.
     ContentId,
     /// Two inline parts have one content identifier.
@@ -477,7 +739,8 @@ pub enum BuildError {
     Body,
     /// There are inline parts and no HTML body to show them.
     InlineWithoutHtml,
-    /// A header field could not be folded within its line limit.
+    /// A header field could not be written. For an extra field: a name that is no field name, a control
+    /// character or non-ASCII text in the value, or a stretch too long to fold.
     Field(header::WriteError),
     /// A MIME field could not be written.
     Parameter(mime::WriteError),
@@ -498,6 +761,16 @@ impl fmt::Display for BuildError {
             Self::Mailbox(e) => e.fmt(f),
             Self::Subject => f.write_str("subject has a control character or is too long"),
             Self::MessageId => f.write_str("invalid message identifier"),
+            Self::Reference => f.write_str("invalid identifier of a referenced message"),
+            Self::TooManyReferences { limit } => write!(f, "more than {limit} references"),
+            Self::ReferencesTooLong { limit } => {
+                write!(f, "reference field longer than {limit} octets")
+            }
+            Self::ReservedFieldName => f.write_str("extra field with a reserved name"),
+            Self::TooManyExtraFields { limit } => write!(f, "more than {limit} extra fields"),
+            Self::ExtraFieldsTooLarge { limit } => {
+                write!(f, "extra fields larger than {limit} octets")
+            }
             Self::ContentId => f.write_str("invalid content identifier"),
             Self::DuplicateContentId => f.write_str("content identifier given twice"),
             Self::MediaType => f.write_str("invalid media type for a part"),
@@ -550,6 +823,7 @@ fn is_ascii(address: &AddrSpec) -> bool {
 /// Whether every address written into a header field is US-ASCII; the names are encoded whatever they hold.
 fn header_is_ascii(draft: &Draft<'_>) -> bool {
     core::iter::once(&draft.from)
+        .chain(draft.transmitter())
         .chain(&draft.reply_to)
         .chain(&draft.to)
         .chain(&draft.cc)
@@ -580,6 +854,50 @@ fn check_id(id: &str) -> Option<()> {
         && structured::is_dot_atom(left)
         && structured::is_dot_atom(right);
     ok.then_some(())
+}
+
+/// An identifier of a referenced message: the `msg-id` of RFC 5322 section 3.6.4 without its obsolete forms.
+fn check_reference(id: &str) -> Option<()> {
+    let (left, right) = id.split_once('@')?;
+    // `no-fold-literal`: `dtext` is printable US-ASCII without brackets and backslash.
+    let literal = right
+        .strip_prefix('[')
+        .and_then(|r| r.strip_suffix(']'))
+        .is_some_and(|d| {
+            d.bytes()
+                .all(|b| b.is_ascii_graphic() && !matches!(b, b'[' | b']' | b'\\'))
+        });
+    let ok = id.len() <= MAX_REFERENCE_ID
+        && structured::is_dot_atom(left)
+        && left.is_ascii()
+        && (literal || (right.is_ascii() && structured::is_dot_atom(right)));
+    ok.then_some(())
+}
+
+/// `<a> <b>`, which folds between identifiers.
+fn id_list(ids: &[&str]) -> Result<String, BuildError> {
+    let limit = ListLimits::default().max_octets;
+    let mut out = String::new();
+    for id in ids {
+        check_reference(id).ok_or(BuildError::Reference)?;
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push('<');
+        out.push_str(id);
+        out.push('>');
+        if out.len() > limit {
+            return Err(BuildError::ReferencesTooLong { limit });
+        }
+    }
+    Ok(out)
+}
+
+fn is_reserved(name: &str) -> bool {
+    let content = name
+        .get(..8)
+        .is_some_and(|start| start.eq_ignore_ascii_case("Content-"));
+    content || RESERVED.iter().any(|r| r.eq_ignore_ascii_case(name))
 }
 
 /// CRLF for every line break. A CR on its own and NUL are refused.

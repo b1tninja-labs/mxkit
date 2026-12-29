@@ -27,6 +27,7 @@ rows were read on 2026-12-13.
 | 6532 | Internationalized Email Headers | Proposed Standard, current | obsoletes 5335; updates 2045 | 1 verified: 3153 editorial | §3 UTF-8 in fields, 998 octets and 78 characters, message/global and its encodings (§3.7) | M1, M3 |
 | 2387 | The MIME Multipart/Related Content-type | Proposed Standard, current | none listed | 1 verified: 5578 (`type` is required in the ABNF, written) | §3 the `type` parameter and the root as first part | M3 |
 | 2392 | Content-ID and Message-ID URLs | Proposed Standard, current | none listed | 2 verified: 454, 6176 (both in examples) | §2 the `cid:` URL of an inline part (documented for the caller) | M3 |
+| 2369 | URLs for mail list commands in header fields | Proposed Standard, current | none listed | none | §2 angle-bracketed URLs separated by commas, white space inside ignored; §3.2 `List-Unsubscribe`, an example of a caller's extra field (the builder does not check its syntax) | M3 |
 | 6657 | charset defaults for text types | Proposed Standard, current | updates 2046 | none | §3 subtype-specific defaults; §4 text/plain stays US-ASCII | M1 |
 | 6854 | group syntax in From and Sender | Proposed Standard, current | updates 5322 | none | group syntax in From, Sender and their resent forms (§2) | M2 |
 | 6530 | Internationalized Email framework | Proposed Standard, current | obsoletes 4952, 5504, 5825 | none; text not read | background for UTF-8 mail | - |
@@ -45,6 +46,11 @@ Out of scope, deliberately:
 - Obsolete predecessors (2822, 2184, 1521, 1522, 1590, 5335, 1806): replaced by the rows above.
 
 Read for `builder` on 2026-12-28: RFC 5322 §2.1.1, §3.3, §3.6.1, §3.6.3, §3.6.4; RFC 2045 §2.7, §4, §6.4, §7.
+
+Read again for `builder` replies, `Sender` and extra fields: RFC 5322 §2.2, §3.6.2, §3.6.4, §3.6.8; RFC 2369 §2,
+§3.2 (`rfc_info`, `rfc_errata`: none). No verified erratum of 5322 touches §3.6.2, §3.6.4 or §3.6.8. The envelope
+sender being the `Sender` address, the limits on references and extra fields, and which identifiers a long
+conversation keeps are choices of this crate, not of those sections.
 
 ## mxkit-sasl
 
