@@ -5,7 +5,7 @@ Written 2026-12-12. The shared layer of the mail kits: `mxkit-core`, `mxkit-mess
 Obligation cell. `[ok]` means the named test passes and would fail if the behaviour regressed; `[open]` means unbuilt,
 with an `#[ignore]` stub. `crates/mxkit-core/tests/roadmap_rows.rs` checks both.
 
-Count: **146 rows are `[ok]`, none is `[open]`**.
+Count: **146 rows are `[ok]`, 9 are `[open]`**.
 
 ## Order across the mail family
 
@@ -306,8 +306,27 @@ from this workspace (header writing for the trace field, SASL for submission), c
 | [ok] | `host.quota.over`: delivered mail counts, listed or not; an account over its quota is listed, read, flagged, moved, expunged and emptied as before | RFC 9051 §7.1 | `crates/mxkit-host/tests/quota.rs::delivered_mail_counts_and_an_account_over_quota_is_still_read_moved_and_emptied` |
 | [ok] | `host.quota.race`: two writers of one account that each fit, and do not fit together, do not both get in | AGENTS.md invariant 4 | `crates/mxkit-host/src/dir/tests/quota.rs::two_writers_cannot_jointly_pass_the_quota` |
 
+## Host: accounts and remote sign-in (`mxkit-host`)
+
+Written 2026-12-28 for hosting used from elsewhere and for the webmail's administration. The servers that enforce these are `smtpkit` (its M7), `imapkit` and `pop3kit`.
+
+| Status | Obligation | Anchor | Test |
+|---|---|---|---|
+| [open] | `host.account.id`: an account has a stable identifier that is not its address; changing the address keeps its mail, its app passwords and what others key on it. | `../mxweb/PLAN.md` | `crates/mxkit-host/tests/roadmap_stubs.rs::an_address_change_keeps_the_account` |
+| [open] | `host.account.manage`: a library API creates, disables, enables and deletes a mailbox and sets its quota, with no I/O beyond the store and nothing web-shaped. | `docs/host-layers.md` | `crates/mxkit-host/tests/roadmap_stubs.rs::a_mailbox_is_created_disabled_and_deleted` |
+| [open] | `host.account.addresses`: addresses are added to and removed from an account, and one call answers which addresses it may send as. | RFC 6409 §6.1 | `crates/mxkit-host/tests/roadmap_stubs.rs::the_addresses_an_account_may_send_as_are_one_list` |
+| [open] | `host.apppassword.create`: an app password is created with a label; the host generates it, returns it once and stores only a SCRAM-SHA-256 verifier. | RFC 5802 §3; RFC 7677 §3 | `crates/mxkit-host/tests/roadmap_stubs.rs::an_app_password_is_returned_once_and_stored_as_a_verifier` |
+| [open] | `host.apppassword.manage`: app passwords are listed with label, creation and last use, and one is revoked without touching the others. | `../mxweb/docs/threat-model.md` requirement 22 | `crates/mxkit-host/tests/roadmap_stubs.rs::one_app_password_is_revoked_and_the_others_work` |
+| [open] | `host.reload`: what a server reads about accounts reflects changes made by another process without a restart. | `../mxweb/PLAN.md` | `crates/mxkit-host/tests/roadmap_stubs.rs::a_change_by_another_process_is_seen` |
+| [open] | `host.revoke`: a server can ask whether the credential a live session signed in with still stands, so it can end the session. | `../mxweb/docs/threat-model.md` requirement 22 | `crates/mxkit-host/tests/roadmap_stubs.rs::a_revoked_credential_no_longer_stands` |
+| [open] | `host.limits.auth`: failed sign-ins are counted per account and per source address in bounded memory, shared by the servers of one host; over the limit is a refusal distinct from a wrong password. | RFC 4954 §9 | `crates/mxkit-host/tests/roadmap_stubs.rs::sign_ins_over_the_limit_are_refused_distinctly` |
+| [open] | `host.events`: sign-in events are recorded and read back per account, bounded, with no password, token or key. | AGENTS.md invariant 7 | `crates/mxkit-host/tests/roadmap_stubs.rs::sign_in_events_hold_no_secret` |
+
 ## Open owner decisions
 
+- **host-D3, several app passwords and SCRAM.** A SCRAM server sends one salt before it knows which password the
+  client holds. Recommendation: the app passwords of one account share a salt and iteration count, and the proof is
+  tried against each stored key; the alternative is a separate login name per device.
 - **W1, name of this workspace (settled 2026-12-12).** The owner asked for `mailkit` and named `mxkit` as the fallback.
   `mailkit` is taken on crates.io, PyPI, npm and NuGet; `mxkit` was free on crates.io, PyPI and NuGet and taken on npm.
   It is one letter from `mkit`, a taken crate. Nothing is published.
