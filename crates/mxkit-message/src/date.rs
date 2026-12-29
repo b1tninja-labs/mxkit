@@ -1,7 +1,10 @@
 //! Date and time values (RFC 5322 section 3.3), with the obsolete years, zones and spacing of section 4.3 and
 //! erratum 6639, which allows white space before an obsolete zone.
 //!
-//! The value is parsed, not compared with a clock: this crate has none.
+//! The value is parsed and written, not compared with a clock: this crate has none, so a date to write comes
+//! from the caller, as [`DateTime::new`] or [`DateTime::from_unix_seconds`]. Its `Display` is the field body.
+
+use core::fmt;
 
 use crate::structured::{self, StructuredError};
 
@@ -26,6 +29,9 @@ const ZONES: [(&str, i32); 10] = [
     ("PST", -8),
 ];
 
+/// The largest offset the four digits of a zone can say: 99 hours and 59 minutes.
+const MAX_OFFSET: i32 = 99 * 60 + 59;
+
 /// A date and time as a `Date` field gives it: local time and its offset from UTC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DateTime {
@@ -41,6 +47,89 @@ pub struct DateTime {
 }
 
 impl DateTime {
+    /// A date and local time to write, with its offset from UTC in minutes.
+    ///
+    /// ```
+    /// use mxkit_message::date::DateTime;
+    ///
+    /// let date = DateTime::new(2026, 12, 28, 9, 5, 0, -300).unwrap();
+    /// assert_eq!(date.to_string(), "Mon, 28 Dec 2026 09:05:00 -0500");
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`StructuredError::Range`] for a year before 1900 or after 9999, a month, day or time that does not exist,
+    /// or an offset of more than 99 hours 59 minutes.
+    pub fn new(
+        year: u16,
+        month: u8,
+        day: u8,
+        hour: u8,
+        minute: u8,
+        second: u8,
+        offset_minutes: i32,
+    ) -> Result<Self, StructuredError> {
+        if !(1900..=9999).contains(&year)
+            || !(1..=12).contains(&month)
+            || day == 0
+            || day > month_length(year, month)
+            || hour > 23
+            || minute > 59
+            || second > 60
+            || !(-MAX_OFFSET..=MAX_OFFSET).contains(&offset_minutes)
+        {
+            return Err(StructuredError::Range);
+        }
+        Ok(Self {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+            offset_minutes,
+            zone_unknown: false,
+            weekday_mismatch: false,
+        })
+    }
+
+    /// The date of a time in seconds since 1970-01-01T00:00:00 UTC, as seen `offset_minutes` from UTC.
+    ///
+    /// # Errors
+    ///
+    /// [`StructuredError::Range`], as for [`new`](Self::new).
+    pub fn from_unix_seconds(seconds: i64, offset_minutes: i32) -> Result<Self, StructuredError> {
+        let local = seconds
+            .checked_add(i64::from(offset_minutes) * 60)
+            .ok_or(StructuredError::Range)?;
+        let (days, time) = (local.div_euclid(86_400), local.rem_euclid(86_400));
+        // Beyond the year 9999 either way, and small enough that nothing below overflows.
+        if !(-30_000..=3_000_000).contains(&days) {
+            return Err(StructuredError::Range);
+        }
+        // The inverse of `days`: 400 year eras of 146 097 days, years counted from March.
+        let from_era = days + 719_468;
+        let era = from_era.div_euclid(146_097);
+        let day_of_era = from_era.rem_euclid(146_097);
+        let year_of_era =
+            (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        let from_march = (5 * day_of_year + 2) / 153;
+        let day = day_of_year - (153 * from_march + 2) / 5 + 1;
+        let month = (from_march + 2) % 12 + 1;
+        let year = era * 400 + year_of_era + i64::from(month <= 2);
+        let narrow = |n: i64| u8::try_from(n).map_err(|_| StructuredError::Range);
+        Self::new(
+            u16::try_from(year).map_err(|_| StructuredError::Range)?,
+            narrow(month)?,
+            narrow(day)?,
+            narrow(time / 3600)?,
+            narrow(time / 60 % 60)?,
+            narrow(time % 60)?,
+            offset_minutes,
+        )
+    }
+
     /// The year, 1900 to 9999.
     #[must_use]
     pub fn year(&self) -> u16 {
@@ -120,6 +209,34 @@ impl DateTime {
         let from_march = (month + 9) % 12;
         let day_of_year = (153 * from_march + 2) / 5 + i64::from(self.day) - 1;
         year * 365 + year / 4 - year / 100 + year / 400 + day_of_year - 719_468
+    }
+}
+
+/// The body of a `Date` field (RFC 5322 section 3.3), such as `Mon, 28 Dec 2026 09:05:00 -0500`, with the day of
+/// the week the date implies. UTC is `+0000`, and `-0000` when [`zone_unknown`](DateTime::zone_unknown).
+impl fmt::Display for DateTime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name =
+            |names: &[&'static str], at: u8| names.get(usize::from(at)).copied().unwrap_or("");
+        let sign = if self.offset_minutes < 0 || self.zone_unknown {
+            '-'
+        } else {
+            '+'
+        };
+        let offset = self.offset_minutes.unsigned_abs();
+        write!(
+            f,
+            "{}, {} {} {} {:02}:{:02}:{:02} {sign}{:02}{:02}",
+            name(&DAYS, self.weekday()),
+            self.day,
+            name(&MONTHS, self.month.saturating_sub(1)),
+            self.year,
+            self.hour,
+            self.minute,
+            self.second,
+            offset / 60,
+            offset % 60,
+        )
     }
 }
 

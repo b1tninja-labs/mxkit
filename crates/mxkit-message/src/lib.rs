@@ -8,9 +8,10 @@
 //! * [`mime`]: `Content-Type` and `Content-Disposition`, with parameter continuations and charsets.
 //! * [`transfer`]: `Content-Transfer-Encoding`, quoted-printable and base64.
 //! * [`encoded_word`]: the `=?charset?encoding?text?=` form in header text.
+//! * [`builder`]: a whole message and its envelope from text, HTML, attachments and addresses.
 //! * [`multipart`]: splitting a multipart body and walking an entity tree.
 //! * [`address`]: mailbox and address lists, groups included, and writing one mailbox.
-//! * [`date`]: date and time values.
+//! * [`date`]: date and time values, read and written.
 //! * [`id`]: message identifiers.
 //! * [`occurrence`]: how often each field may occur.
 //! * [`structured`]: the error and limits the structured field parsers share.
@@ -30,6 +31,7 @@
 extern crate alloc;
 
 pub mod address;
+pub mod builder;
 pub mod charset;
 pub mod date;
 pub mod encoded_word;

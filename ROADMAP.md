@@ -5,7 +5,7 @@ Written 2026-12-12. The shared layer of the mail kits: `mxkit-core`, `mxkit-mess
 Obligation cell. `[ok]` means the named test passes and would fail if the behaviour regressed; `[open]` means unbuilt,
 with an `#[ignore]` stub. `crates/mxkit-core/tests/roadmap_rows.rs` checks both.
 
-Count: **135 rows are `[ok]`, none is `[open]`**.
+Count: **146 rows are `[ok]`, none is `[open]`**.
 
 ## Order across the mail family
 
@@ -20,7 +20,7 @@ from this workspace (header writing for the trace field, SASL for submission), c
 | M0 | Bounded CRLF lines, dot-stuffing, base64 |
 | M1 | Message header sections and MIME reading; PLAIN, EXTERNAL, OAUTHBEARER and SCRAM |
 | M2 | Addresses, dates and structured fields; mechanism selection and the older SASL mechanisms |
-| M3 | Composing messages; internationalised SASL strings |
+| M3 | Composing and building messages; internationalised SASL strings |
 
 ## M0: shared core (`mxkit-core`)
 
@@ -137,6 +137,22 @@ from this workspace (header writing for the trace field, SASL for submission), c
 | [ok] | `msg.mailbox.write`: Whatever the display name holds, the written mailbox reads back as that name and the one address given, folded or not. | RFC 5322 §3.4; RFC 2047 §5 | `crates/mxkit-message/tests/mailbox.rs::any_name_reads_back_as_one_mailbox` |
 | [ok] | `msg.mailbox.phrase`: A written phrase is atoms, a quoted string or encoded words, with no special outside quotes and no encoded word inside them. | RFC 5322 §3.2; RFC 2047 §5, §6.2 | `crates/mxkit-message/tests/mailbox.rs::a_phrase_shows_no_specials_outside_quotes` |
 | [ok] | `msg.mailbox.refuse`: Controls, line separators, directional formatting characters and an address a reader could split are refused. | RFC 5322 §3.4.1; RFC 2047 §5 | `crates/mxkit-message/tests/mailbox.rs::an_address_that_readers_could_split_is_not_written` |
+
+## M3 message: building
+
+| Status | Obligation | Anchor | Test |
+|---|---|---|---|
+| [ok] | `msg.date.write`: A date is written with the day of the week it implies and a numeric zone, `-0000` when unknown, and reads back as the same date. | RFC 5322 §3.3 | `crates/mxkit-message/tests/date.rs::written_dates_read_back` |
+| [ok] | `msg.date.make`: A year, day, time or offset that does not exist cannot be made into a date. | RFC 5322 §3.3 | `crates/mxkit-message/tests/date.rs::a_date_that_does_not_exist_cannot_be_made` |
+| [ok] | `msg.build.read-back`: A built message with non-ASCII names, subject, bodies and file names reads back through the parsers, in US-ASCII CRLF lines of at most 78 characters. | RFC 5322 §3.6; RFC 2047 §5; RFC 2231 §3, §4 | `crates/mxkit-message/tests/builder.rs::a_full_message_reads_back` |
+| [ok] | `msg.build.shape`: Text and HTML are alternatives with plain text first, inline parts are related to the HTML, and attachments wrap the whole in mixed. | RFC 2046 §5.1.4; RFC 2387 §3 | `crates/mxkit-message/tests/builder.rs::each_body_shape` |
+| [ok] | `msg.build.envelope`: The envelope holds To, Cc and Bcc, each address once, and the message has no Bcc field or blind address. | RFC 5322 §3.6.3 | `crates/mxkit-message/tests/builder.rs::bcc_is_in_the_envelope_and_not_in_the_message` |
+| [ok] | `msg.build.text`: Text line breaks become CRLF, and a text that 7bit cannot carry safely is quoted-printable or base64, never holding a boundary. | RFC 2045 §2.7, §6; RFC 2046 §4.1.1, §5.1.1 | `crates/mxkit-message/tests/builder.rs::text_takes_the_encoding_it_needs` |
+| [ok] | `msg.build.smtputf8`: The envelope says when an address, in it or in a header field, needs SMTPUTF8. | RFC 6531 §3.2; RFC 6532 §3.2 | `crates/mxkit-message/tests/builder.rs::non_ascii_addresses_need_smtputf8` |
+| [ok] | `msg.build.injection`: CR, LF and NUL in a name, subject, identifier, file name or media type are refused, as are NUL and a bare CR in a text body. | RFC 5322 §2.2 | `crates/mxkit-message/tests/builder.rs::line_breaks_and_nul_cannot_be_injected` |
+| [ok] | `msg.build.checks`: Identifiers that are not two dot-atoms, repeated Content-IDs, inline parts without HTML and multipart or message attachments are refused. | RFC 5322 §3.6.4; RFC 2045 §6.4, §7; RFC 2046 §5.2.1 | `crates/mxkit-message/tests/builder.rs::identifiers_and_media_types_are_checked` |
+| [ok] | `msg.build.limits`: Contacts, parts, content, subject, identifiers, file names and the size of an address field are bounded. | RFC 5322 §2.1.1 | `crates/mxkit-message/tests/builder.rs::sizes_and_counts_are_bounded` |
+| [ok] | `msg.build.debug`: The debug form of a draft, a built message and its envelope holds no address or content. | AGENTS.md invariant 7 | `crates/mxkit-message/tests/builder.rs::debug_output_holds_no_address_or_content` |
 
 ## SASL M1: PLAIN, EXTERNAL, OAUTHBEARER, SCRAM (`mxkit-sasl`)
 

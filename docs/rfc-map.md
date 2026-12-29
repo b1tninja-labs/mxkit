@@ -17,14 +17,16 @@ rows were read on 2026-12-13.
 
 | RFC | title | status | obsoletes / updated by | errata checked (which matter) | what we take from it | milestone |
 |---|---|---|---|---|---|---|
-| 5322 | Internet Message Format | Draft Standard, current | obsoletes 2822; updated by 6854 | 8 verified: 1908 (obs-FWS, whitespace-only folded lines), 6639 (space before obsolete zone, M2), 1905 (obs-unstruct), 3979 (Received); 1766, 2515, 2579, 6920 editorial | §2 lines, fields, folding and limits; §3.2 lexical tokens; §3.3 dates; §3.4 addresses, read and written (one mailbox); §3.6 occurrence table, identifiers, resent fields; §4.3 to §4.5 obsolete dates, addresses and identifiers (bare CR, LF and controls not accepted) | M1, M2 |
+| 5322 | Internet Message Format | Draft Standard, current | obsoletes 2822; updated by 6854 | 8 verified: 1908 (obs-FWS, whitespace-only folded lines), 6639 (space before obsolete zone, M2), 1905 (obs-unstruct), 3979 (Received); 1766, 2515, 2579, 6920 editorial | §2 lines, fields, folding and limits; §3.2 lexical tokens; §3.3 dates, read and written; §3.4 addresses, read and written (one mailbox); §3.6 occurrence table, identifiers, resent fields; §4.3 to §4.5 obsolete dates, addresses and identifiers (bare CR, LF and controls not accepted) | M1, M2 |
 | 2045 | MIME Part One: message body format | Draft Standard, current | obsoletes 1521, 1522, 1590; updated by 2184, 2231, 5335, 6532 | 3 verified: 512 (tspecials), 2586 (comments allowed in MIME fields); 7120 editorial | §5 Content-Type and default; §6 transfer encodings, quoted-printable, base64 | M1 |
-| 2046 | MIME Part Two: media types | Draft Standard, current | obsoletes 1521, 1522, 1590; updated by 2646, 3798, 5147, 6657, 8098 | 10 verified: 508 (discard-text); others editorial or examples, none changes splitting | §5.1 multipart syntax, nesting, digest default, composing (§5.1.1); §5.2.1 message/rfc822 | M1, M3 |
+| 2046 | MIME Part Two: media types | Draft Standard, current | obsoletes 1521, 1522, 1590; updated by 2646, 3798, 5147, 6657, 8098 | 10 verified: 508 (discard-text); others editorial or examples, none changes splitting | §5.1 multipart syntax, nesting, digest default, composing (§5.1.1); §5.2.1 message/rfc822; for building, §4.1.1 line breaks in text and §5.1.4 alternative order (erratum 6800, about receivers) | M1, M3 |
 | 2047 | MIME Part Three: non-ASCII header text | Draft Standard, current | obsoletes 1521, 1522, 1590; updated by 2184, 2231 | 2 verified: 506 (backslash in especials, applied), 504 (no backslash in a word in a comment, applied) | §2 syntax and lengths; §4 B and Q; §5 where words may appear, rule 3 for a written display name; §6 recognition and errors; §8 examples | M1, M2 |
 | 2049 | MIME Part Five: conformance and examples | Draft Standard, current | obsoletes 1521, 1522, 1590 | 1 verified: 3933 (recognition reference); text not read | conformance checklist, to be read before claiming conformance | M3 |
 | 2231 | Parameter value and encoded word extensions | Proposed Standard, current | obsoletes 2184; updates 2045, 2047, 2183 | 5 verified: 477, 478, 7326 (ABNF, applied), 590 (example semicolons, used in test); 476 editorial | §3 continuations; §4 charset, language, percent escapes, read and written; §5 language in words; §7 ABNF | M1, M3 |
 | 2183 | Content-Disposition | Proposed Standard, current | obsoletes 1806; updated by 2184, 2231 | 3 verified: 3847 (stray semicolon in example); 485, 1457 editorial | §2 syntax, disposition types, file name handling | M1 |
 | 6532 | Internationalized Email Headers | Proposed Standard, current | obsoletes 5335; updates 2045 | 1 verified: 3153 editorial | §3 UTF-8 in fields, 998 octets and 78 characters, message/global and its encodings (§3.7) | M1, M3 |
+| 2387 | The MIME Multipart/Related Content-type | Proposed Standard, current | none listed | 1 verified: 5578 (`type` is required in the ABNF, written) | §3 the `type` parameter and the root as first part | M3 |
+| 2392 | Content-ID and Message-ID URLs | Proposed Standard, current | none listed | 2 verified: 454, 6176 (both in examples) | §2 the `cid:` URL of an inline part (documented for the caller) | M3 |
 | 6657 | charset defaults for text types | Proposed Standard, current | updates 2046 | none | §3 subtype-specific defaults; §4 text/plain stays US-ASCII | M1 |
 | 6854 | group syntax in From and Sender | Proposed Standard, current | updates 5322 | none | group syntax in From, Sender and their resent forms (§2) | M2 |
 | 6530 | Internationalized Email framework | Proposed Standard, current | obsoletes 4952, 5504, 5825 | none; text not read | background for UTF-8 mail | - |
@@ -36,10 +38,13 @@ Status, successors and "updated by" from `rfc_info`; errata from `rfc_errata` (v
 Out of scope, deliberately:
 
 - RFC 4289 (MIME Part Four, BCP 13): registration procedures; nothing to implement. Text not read.
-- RFC 6531 (SMTPUTF8): a transport extension; it belongs to `smtpkit`.
+- RFC 6531 (SMTPUTF8): a transport extension; it belongs to `smtpkit`. The builder only says when it is needed
+  (§3.2, read 2026-12-28).
 - RFC 2646, 3798, 5147 and 8098, which `rfc_info` lists as updating RFC 2046: they concern particular media types,
   not message structure. Not read, status not checked.
 - Obsolete predecessors (2822, 2184, 1521, 1522, 1590, 5335, 1806): replaced by the rows above.
+
+Read for `builder` on 2026-12-28: RFC 5322 §2.1.1, §3.3, §3.6.1, §3.6.3, §3.6.4; RFC 2045 §2.7, §4, §6.4, §7.
 
 ## mxkit-sasl
 

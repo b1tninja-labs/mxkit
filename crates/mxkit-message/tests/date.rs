@@ -129,3 +129,61 @@ fn refuses_what_is_no_date() {
         Err(StructuredError::TooLong { limit: 4096 })
     );
 }
+
+#[test]
+fn written_dates_read_back() {
+    let write = |seconds, offset| {
+        DateTime::from_unix_seconds(seconds, offset)
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(write(880_127_706, -360), "Fri, 21 Nov 1997 09:55:06 -0600");
+    assert_eq!(write(0, 0), "Thu, 1 Jan 1970 00:00:00 +0000");
+    assert_eq!(write(0, -30), "Wed, 31 Dec 1969 23:30:00 -0030");
+    assert_eq!(write(951_782_400, 330), "Tue, 29 Feb 2000 05:30:00 +0530");
+    for text in [
+        "Mon, 1 Jan 1900 00:00:00 +9959",
+        "Fri, 31 Dec 9999 23:59:60 -9959",
+        "Mon, 28 Dec 2026 09:05:00 -0000",
+    ] {
+        assert_eq!(date(text).to_string(), text);
+    }
+    // Every day of four centuries, and both ends of the range, agree with the reading side.
+    let ends = [-2_208_988_800, 253_402_300_799];
+    for seconds in (0..146_097).map(|d| d * 86_400 - 2_000_000_000).chain(ends) {
+        let made = DateTime::from_unix_seconds(seconds, 0).unwrap();
+        assert_eq!(made.unix_seconds(), seconds);
+        assert_eq!(date(&made.to_string()), made);
+    }
+}
+
+#[test]
+fn a_date_that_does_not_exist_cannot_be_made() {
+    let range = Err(StructuredError::Range);
+    for (y, mo, d, h, mi, s, offset) in [
+        (1899, 1, 1, 0, 0, 0, 0),
+        (10_000, 1, 1, 0, 0, 0, 0),
+        (2026, 0, 1, 0, 0, 0, 0),
+        (2026, 13, 1, 0, 0, 0, 0),
+        (2026, 1, 0, 0, 0, 0, 0),
+        (2026, 2, 29, 0, 0, 0, 0),
+        (2026, 1, 1, 24, 0, 0, 0),
+        (2026, 1, 1, 0, 60, 0, 0),
+        (2026, 1, 1, 0, 0, 61, 0),
+        (2026, 1, 1, 0, 0, 0, 6000),
+        (2026, 1, 1, 0, 0, 0, i32::MIN),
+    ] {
+        assert_eq!(DateTime::new(y, mo, d, h, mi, s, offset), range);
+    }
+    for (seconds, offset) in [
+        (i64::MAX, 1),
+        (i64::MIN, -1),
+        (i64::MAX, 0),
+        (i64::MIN, 0),
+        (-2_208_988_801, 0),
+        (253_402_300_800, 0),
+        (0, i32::MAX),
+    ] {
+        assert_eq!(DateTime::from_unix_seconds(seconds, offset), range);
+    }
+}

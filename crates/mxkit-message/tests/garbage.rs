@@ -1,7 +1,10 @@
 //! Deterministic garbage through every reader: none may panic.
 
+use mxkit_message::address::AddrSpec;
 use mxkit_message::address::{parse_address, parse_address_list};
+use mxkit_message::builder::{Attachment, Contact, Draft, Inline};
 use mxkit_message::charset::Charset;
+use mxkit_message::date::DateTime;
 use mxkit_message::date::parse_date_time;
 use mxkit_message::encoded_word::{decode_comment, decode_phrase, decode_unstructured, encode};
 use mxkit_message::header::{HeaderReader, Limits, Text, parse, write_field};
@@ -63,6 +66,38 @@ const PIECES: &[&[u8]] = &[
     b"multipart/mixed; boundary=b",
     b"Content-Transfer-Encoding: ",
 ];
+
+/// The same garbage in every place a draft takes text or octets.
+fn build(text: &str, octets: &[u8]) {
+    let date = DateTime::from_unix_seconds(octets.len().try_into().unwrap(), 0).unwrap();
+    let address = AddrSpec::new(text, "example.org");
+    let spec = address.unwrap_or_else(|_| AddrSpec::new("a", "example.org").unwrap());
+    let from = Contact::new(Some(text), spec);
+    let mut draft = Draft::new(from.clone(), date, "a@b", 7);
+    draft.bcc.push(from);
+    let built = draft.build();
+    draft.subject = text;
+    draft.text = Some(text);
+    draft.html = Some(text);
+    draft.attachments.push(Attachment {
+        name: text,
+        media_type: "a/b",
+        data: octets,
+    });
+    draft.inline.push(Inline {
+        content_id: "i@b",
+        media_type: "a/b",
+        name: Some(text),
+        data: octets,
+    });
+    for draft in [built, draft.build()].into_iter().flatten() {
+        Entity::parse(&draft.message, &EntityLimits::default()).unwrap();
+    }
+    draft.message_id = text;
+    draft.inline[0].content_id = text;
+    draft.attachments[0].media_type = text;
+    let _ = draft.build();
+}
 
 #[test]
 fn no_input_panics() {
@@ -126,6 +161,7 @@ fn no_input_panics() {
         }
 
         let text = String::from_utf8_lossy(&input);
+        build(&text, &input);
         let _ = write_field(&mut Vec::new(), "X", &text, Text::Utf8);
         let _ = encode(&text, Charset::Utf8);
         if let Ok(body) = compose_content_type("a/b", &[("name", &text)]) {

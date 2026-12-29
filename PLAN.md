@@ -44,7 +44,8 @@ Internet message format and MIME, `no_std` with `alloc`, sans-I/O, over `mxkit-c
 | `encoded_word` | decode for `*text` fields, phrases, comments or one word at a time, and encode |
 | `multipart` | `split`, `compose` and the `Entity` tree, encapsulated messages on request |
 | `address` | mailbox and address lists, groups, `AddrSpec`; writing a phrase and one mailbox |
-| `date`, `id` | date and time values; message identifiers |
+| `builder` | a whole message and its envelope, over the writers below and above |
+| `date`, `id` | date and time values, read and written; message identifiers |
 | `occurrence` | the per-field limits, checked only when asked |
 | `structured` | the lexer, error and list limits of the structured fields |
 | `charset` | US-ASCII, UTF-8, ISO-8859-1 |
@@ -71,7 +72,11 @@ Choices that shape the API:
 - **A name is never written raw.** `write_mailbox` and `write_phrase` choose atoms, a quoted string or encoded
   words from what the name holds, and refuse controls and characters that reorder text.
 
-Not yet: writing groups and dates, which no row asks for. A list of mailboxes is the mailboxes joined with `, `.
+- **The builder returns data.** It depends on no transport: the envelope is a sender, recipients and whether
+  `SMTPUTF8` is needed. Bodies are 7bit, quoted-printable or base64, so the message needs no `8BITMIME`, and its
+  boundaries hold `=_`, which none of the three can put at the start of a line.
+
+Not yet: writing groups, resent fields, `Sender`, `In-Reply-To` and `References`, which no row asks for. A list of mailboxes is the mailboxes joined with `, `.
 
 ## `mxkit-host`: what a server asks of its host
 
