@@ -7,30 +7,17 @@ name = "cryptokit"
 version = "0.2.0"
 
 [[package]]
-name = "mxkit-core"
+name = "mxkit"
 version = "0.1.0"
+dependencies = [
+ "cryptokit",
+ "mxkit",
+]
 
 [[package]]
 name = "mxkit-host"
 version = "0.1.0"
 dependencies = [
  "cryptokit",
- "mxkit-core",
- "mxkit-sasl",
-]
-
-[[package]]
-name = "mxkit-message"
-version = "0.1.0"
-dependencies = [
- "mxkit-core",
-]
-
-[[package]]
-name = "mxkit-sasl"
-version = "0.1.0"
-dependencies = [
- "cryptokit",
- "mxkit-core",
- "mxkit-sasl",
+ "mxkit",
 ]

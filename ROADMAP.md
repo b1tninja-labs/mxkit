@@ -1,9 +1,11 @@
 # mxkit roadmap: the obligation matrix and the open decisions
 
-Written 2026-12-12. The shared layer of the mail kits: `mxkit-core`, `mxkit-message`, `mxkit-sasl`, `mxkit-host`. Rows are
+Written 2026-12-12. The shared layer of the mail kits: `mxkit` and `mxkit-host`. Where a
+heading or note names `mxkit-core`, `mxkit-message` or `mxkit-sasl`, that is now the core modules, the module
+`message` or the module `sasl` of `mxkit` (folded 2027-01-01). Rows are
 `Status | Obligation | Anchor | Test`, the grammar `projecthub sync` reads for Rust projects; the row id leads the
 Obligation cell. `[ok]` means the named test passes and would fail if the behaviour regressed; `[open]` means unbuilt,
-with an `#[ignore]` stub. `crates/mxkit-core/tests/roadmap_rows.rs` checks both.
+with an `#[ignore]` stub. `crates/mxkit/tests/roadmap_rows.rs` checks both.
 
 Count: **146 rows are `[ok]`, 9 are `[open]`**.
 
@@ -26,189 +28,189 @@ from this workspace (header writing for the trace field, SASL for submission), c
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [ok] | `core.line.crlf`: a line ends at CRLF and reads the same however the octets are split | RFC 5321 §2.3.8 | `crates/mxkit-core/tests/line.rs::crlf_lines_survive_any_split` |
-| [ok] | `core.line.bare`: a bare CR or LF is refused and the buffer stays refused | RFC 5321 §2.3.8, §4.1.1.4 | `crates/mxkit-core/tests/line.rs::bare_cr_and_lf_are_refused_for_good` |
-| [ok] | `core.line.limit`: a line over the caller's limit is refused without waiting for its end | RFC 5321 §2.3.8 | `crates/mxkit-core/tests/line.rs::the_limit_counts_crlf_and_needs_no_terminator_to_trip` |
-| [ok] | `core.line.recover`: after an over-long line a caller can discard to the next CRLF and go on, bare CR and LF still refused, so a server can answer 500 instead of closing | RFC 5321 §4.5.3.1.9 | `crates/mxkit-core/tests/line.rs::an_over_long_line_can_be_discarded_and_reading_goes_on` |
-| [ok] | `core.line.take`: counted octets can be taken raw between lines, and the unread count is visible for the STARTTLS check | RFC 5321 §2.3.8 | `crates/mxkit-core/tests/line.rs::take_returns_raw_octets_and_line_reading_resumes` |
-| [ok] | `core.line.debug`: the debug form of the input buffer never holds buffered octets | AGENTS.md invariant 7 | `crates/mxkit-core/tests/line.rs::debug_output_never_holds_buffered_octets` |
-| [ok] | `core.dot.stuff`: a leading dot is doubled and the block ends with a dot line | RFC 5321 §4.5.2, RFC 1939 §3 | `crates/mxkit-core/tests/dot.rs::leading_dots_are_doubled_and_the_block_is_terminated` |
-| [ok] | `core.dot.roundtrip`: a stuffed block reads back to its content | RFC 5321 §4.5.2, RFC 1939 §3 | `crates/mxkit-core/tests/dot.rs::what_is_stuffed_reads_back` |
-| [ok] | `core.dot.bare`: content holding a bare CR or LF is never written | RFC 5321 §2.3.8 | `crates/mxkit-core/tests/dot.rs::bare_line_breaks_are_never_sent` |
-| [ok] | `core.base64.vectors`: encoding and decoding agree with the published vectors | RFC 4648 §4, §10 | `crates/mxkit-core/tests/base64.rs::rfc4648_vectors_both_ways` |
-| [ok] | `core.base64.strict`: protocol arguments decode only when canonical | RFC 4648 §3.2, §3.3, §3.5 | `crates/mxkit-core/tests/base64.rs::strict_decoding_refuses_what_is_not_canonical` |
-| [ok] | `core.base64.lenient`: the MIME decoder skips octets outside the alphabet | RFC 4648 §3.3 | `crates/mxkit-core/tests/base64.rs::lenient_decoding_skips_what_is_outside_the_alphabet` |
+| [ok] | `core.line.crlf`: a line ends at CRLF and reads the same however the octets are split | RFC 5321 §2.3.8 | `crates/mxkit/tests/line.rs::crlf_lines_survive_any_split` |
+| [ok] | `core.line.bare`: a bare CR or LF is refused and the buffer stays refused | RFC 5321 §2.3.8, §4.1.1.4 | `crates/mxkit/tests/line.rs::bare_cr_and_lf_are_refused_for_good` |
+| [ok] | `core.line.limit`: a line over the caller's limit is refused without waiting for its end | RFC 5321 §2.3.8 | `crates/mxkit/tests/line.rs::the_limit_counts_crlf_and_needs_no_terminator_to_trip` |
+| [ok] | `core.line.recover`: after an over-long line a caller can discard to the next CRLF and go on, bare CR and LF still refused, so a server can answer 500 instead of closing | RFC 5321 §4.5.3.1.9 | `crates/mxkit/tests/line.rs::an_over_long_line_can_be_discarded_and_reading_goes_on` |
+| [ok] | `core.line.take`: counted octets can be taken raw between lines, and the unread count is visible for the STARTTLS check | RFC 5321 §2.3.8 | `crates/mxkit/tests/line.rs::take_returns_raw_octets_and_line_reading_resumes` |
+| [ok] | `core.line.debug`: the debug form of the input buffer never holds buffered octets | AGENTS.md invariant 7 | `crates/mxkit/tests/line.rs::debug_output_never_holds_buffered_octets` |
+| [ok] | `core.dot.stuff`: a leading dot is doubled and the block ends with a dot line | RFC 5321 §4.5.2, RFC 1939 §3 | `crates/mxkit/tests/dot.rs::leading_dots_are_doubled_and_the_block_is_terminated` |
+| [ok] | `core.dot.roundtrip`: a stuffed block reads back to its content | RFC 5321 §4.5.2, RFC 1939 §3 | `crates/mxkit/tests/dot.rs::what_is_stuffed_reads_back` |
+| [ok] | `core.dot.bare`: content holding a bare CR or LF is never written | RFC 5321 §2.3.8 | `crates/mxkit/tests/dot.rs::bare_line_breaks_are_never_sent` |
+| [ok] | `core.base64.vectors`: encoding and decoding agree with the published vectors | RFC 4648 §4, §10 | `crates/mxkit/tests/base64.rs::rfc4648_vectors_both_ways` |
+| [ok] | `core.base64.strict`: protocol arguments decode only when canonical | RFC 4648 §3.2, §3.3, §3.5 | `crates/mxkit/tests/base64.rs::strict_decoding_refuses_what_is_not_canonical` |
+| [ok] | `core.base64.lenient`: the MIME decoder skips octets outside the alphabet | RFC 4648 §3.3 | `crates/mxkit/tests/base64.rs::lenient_decoding_skips_what_is_outside_the_alphabet` |
 
 ## M1 message: header sections
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [ok] | `msg.header.unfold`: A header section is split into fields that unfold by removing CRLF only, with every received octet preserved and the body returned untouched. | RFC 5322 §2.2.3 | `crates/mxkit-message/tests/header.rs::unfolds_and_preserves_octets` |
-| [ok] | `msg.header.incremental`: A header section delivered in two pieces cut at any offset parses the same as delivered whole. | RFC 5322 §2.1 | `crates/mxkit-message/tests/header.rs::split_at_every_offset` |
-| [ok] | `msg.header.octetwise`: A header section fed one octet at a time parses, and the body octets come out in order. | RFC 5322 §2.1 | `crates/mxkit-message/tests/header.rs::one_octet_at_a_time` |
-| [ok] | `msg.header.obs-fws`: A folded line holding only white space continues its field and does not end the section. | RFC 5322 §4.2 (errata 1908) | `crates/mxkit-message/tests/header.rs::whitespace_only_folded_line_is_not_the_end` |
-| [ok] | `msg.header.no-body`: A complete part with no empty line is all header section, even when its last CRLF belongs to a delimiter. | RFC 2046 §5.1.1 | `crates/mxkit-message/tests/header.rs::section_without_blank_line` |
-| [ok] | `msg.header.utf8`: UTF-8 in a field body is preserved octet for octet. | RFC 6532 §3.2 | `crates/mxkit-message/tests/header.rs::utf8_values_are_kept` |
-| [ok] | `msg.header.bare-newline`: A bare CR or bare LF in a header section is refused. | RFC 5322 §2.2 | `crates/mxkit-message/tests/header.rs::refuses_bare_cr_and_lf` |
-| [ok] | `msg.header.field-name`: A line whose field name is missing or not ftext, or a fold before any field, is refused. | RFC 5322 §3.6.8 | `crates/mxkit-message/tests/header.rs::refuses_bad_field_lines` |
-| [ok] | `msg.header.limits`: Line length, section size and field count are bounded by the caller. | RFC 5322 §2.1.1 | `crates/mxkit-message/tests/header.rs::limits_are_enforced` |
-| [ok] | `msg.header.endless`: A section that never ends is refused while it is still arriving, and the error is permanent. | RFC 5322 §2.2.3 | `crates/mxkit-message/tests/header.rs::an_endless_section_is_stopped_while_arriving` |
-| [ok] | `msg.header.duplicate`: A caller can require a field to occur at most once. | RFC 5322 §4.5 | `crates/mxkit-message/tests/header.rs::unique_fields` |
+| [ok] | `msg.header.unfold`: A header section is split into fields that unfold by removing CRLF only, with every received octet preserved and the body returned untouched. | RFC 5322 §2.2.3 | `crates/mxkit/tests/header.rs::unfolds_and_preserves_octets` |
+| [ok] | `msg.header.incremental`: A header section delivered in two pieces cut at any offset parses the same as delivered whole. | RFC 5322 §2.1 | `crates/mxkit/tests/header.rs::split_at_every_offset` |
+| [ok] | `msg.header.octetwise`: A header section fed one octet at a time parses, and the body octets come out in order. | RFC 5322 §2.1 | `crates/mxkit/tests/header.rs::one_octet_at_a_time` |
+| [ok] | `msg.header.obs-fws`: A folded line holding only white space continues its field and does not end the section. | RFC 5322 §4.2 (errata 1908) | `crates/mxkit/tests/header.rs::whitespace_only_folded_line_is_not_the_end` |
+| [ok] | `msg.header.no-body`: A complete part with no empty line is all header section, even when its last CRLF belongs to a delimiter. | RFC 2046 §5.1.1 | `crates/mxkit/tests/header.rs::section_without_blank_line` |
+| [ok] | `msg.header.utf8`: UTF-8 in a field body is preserved octet for octet. | RFC 6532 §3.2 | `crates/mxkit/tests/header.rs::utf8_values_are_kept` |
+| [ok] | `msg.header.bare-newline`: A bare CR or bare LF in a header section is refused. | RFC 5322 §2.2 | `crates/mxkit/tests/header.rs::refuses_bare_cr_and_lf` |
+| [ok] | `msg.header.field-name`: A line whose field name is missing or not ftext, or a fold before any field, is refused. | RFC 5322 §3.6.8 | `crates/mxkit/tests/header.rs::refuses_bad_field_lines` |
+| [ok] | `msg.header.limits`: Line length, section size and field count are bounded by the caller. | RFC 5322 §2.1.1 | `crates/mxkit/tests/header.rs::limits_are_enforced` |
+| [ok] | `msg.header.endless`: A section that never ends is refused while it is still arriving, and the error is permanent. | RFC 5322 §2.2.3 | `crates/mxkit/tests/header.rs::an_endless_section_is_stopped_while_arriving` |
+| [ok] | `msg.header.duplicate`: A caller can require a field to occur at most once. | RFC 5322 §4.5 | `crates/mxkit/tests/header.rs::unique_fields` |
 
 ## M1 message: header writing
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [ok] | `msg.write.fold`: A written field folds only before white space, makes no line of white space alone and unfolds back to the value given. | RFC 5322 §3.2.2 | `crates/mxkit-message/tests/write.rs::folds_at_white_space_and_unfolds_back` |
-| [ok] | `msg.write.width`: Written lines stay within 78 characters where white space allows it. | RFC 5322 §2.1.1 | `crates/mxkit-message/tests/write.rs::lines_stay_within_78_characters` |
-| [ok] | `msg.write.utf8`: Non-ASCII is written only when asked for, and folding counts characters. | RFC 6532 §3.4 | `crates/mxkit-message/tests/write.rs::utf8_is_counted_in_characters_for_folding` |
-| [ok] | `msg.write.injection`: CR, LF, NUL and other controls in a value, and bad field names, are refused with nothing written. | RFC 5322 §2.2 | `crates/mxkit-message/tests/write.rs::refuses_injection` |
-| [ok] | `msg.write.line-limit`: A value that cannot be folded within 998 octets is refused. | RFC 6532 §3.4 | `crates/mxkit-message/tests/write.rs::refuses_what_cannot_fit_998_octets` |
+| [ok] | `msg.write.fold`: A written field folds only before white space, makes no line of white space alone and unfolds back to the value given. | RFC 5322 §3.2.2 | `crates/mxkit/tests/write.rs::folds_at_white_space_and_unfolds_back` |
+| [ok] | `msg.write.width`: Written lines stay within 78 characters where white space allows it. | RFC 5322 §2.1.1 | `crates/mxkit/tests/write.rs::lines_stay_within_78_characters` |
+| [ok] | `msg.write.utf8`: Non-ASCII is written only when asked for, and folding counts characters. | RFC 6532 §3.4 | `crates/mxkit/tests/write.rs::utf8_is_counted_in_characters_for_folding` |
+| [ok] | `msg.write.injection`: CR, LF, NUL and other controls in a value, and bad field names, are refused with nothing written. | RFC 5322 §2.2 | `crates/mxkit/tests/write.rs::refuses_injection` |
+| [ok] | `msg.write.line-limit`: A value that cannot be folded within 998 octets is refused. | RFC 6532 §3.4 | `crates/mxkit/tests/write.rs::refuses_what_cannot_fit_998_octets` |
 
 ## M1 message: Content-Type and Content-Disposition
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [ok] | `msg.mime.content-type`: Media type, subtype and parameter names are case-insensitive, and quoted and commented forms read the same. | RFC 2045 §5.1 | `crates/mxkit-message/tests/mime.rs::quoted_and_commented_forms_are_the_same` |
-| [ok] | `msg.param.continuation`: Numbered parameter sections are joined in order. | RFC 2231 §3 | `crates/mxkit-message/tests/mime.rs::joins_continuations` |
-| [ok] | `msg.param.extended`: Extended values give charset and language and have their percent escapes decoded before conversion. | RFC 2231 §4 | `crates/mxkit-message/tests/mime.rs::decodes_extended_values` |
-| [ok] | `msg.param.charset`: A charset the crate does not convert is reported with the raw octets kept. | RFC 2231 §4 | `crates/mxkit-message/tests/mime.rs::unknown_charsets_are_reported_not_guessed` |
-| [ok] | `msg.param.strict`: Repeated attributes, gapped or repeated sections, bad extended values and bad syntax are refused. | RFC 2231 §3 | `crates/mxkit-message/tests/mime.rs::refuses_broken_parameters` |
-| [ok] | `msg.param.limit`: Parameter pieces are bounded and comment nesting uses no recursion. | RFC 5322 §3.2.2 | `crates/mxkit-message/tests/mime.rs::parameter_count_is_bounded` |
-| [ok] | `msg.mime.boundary`: A boundary parameter is used only when it is 1 to 70 allowed characters not ending in a space. | RFC 2046 §5.1.1 | `crates/mxkit-message/tests/mime.rs::boundary_must_follow_the_grammar` |
-| [ok] | `msg.mime.disposition`: Content-Disposition gives inline, attachment or another token with its parameters. | RFC 2183 §2 | `crates/mxkit-message/tests/mime.rs::content_disposition` |
-| [ok] | `msg.mime.filename`: A suggested file name loses its directory path and is withheld when it holds controls or names a directory. | RFC 2183 §2.3 | `crates/mxkit-message/tests/mime.rs::file_names_lose_their_directories` |
+| [ok] | `msg.mime.content-type`: Media type, subtype and parameter names are case-insensitive, and quoted and commented forms read the same. | RFC 2045 §5.1 | `crates/mxkit/tests/mime.rs::quoted_and_commented_forms_are_the_same` |
+| [ok] | `msg.param.continuation`: Numbered parameter sections are joined in order. | RFC 2231 §3 | `crates/mxkit/tests/mime.rs::joins_continuations` |
+| [ok] | `msg.param.extended`: Extended values give charset and language and have their percent escapes decoded before conversion. | RFC 2231 §4 | `crates/mxkit/tests/mime.rs::decodes_extended_values` |
+| [ok] | `msg.param.charset`: A charset the crate does not convert is reported with the raw octets kept. | RFC 2231 §4 | `crates/mxkit/tests/mime.rs::unknown_charsets_are_reported_not_guessed` |
+| [ok] | `msg.param.strict`: Repeated attributes, gapped or repeated sections, bad extended values and bad syntax are refused. | RFC 2231 §3 | `crates/mxkit/tests/mime.rs::refuses_broken_parameters` |
+| [ok] | `msg.param.limit`: Parameter pieces are bounded and comment nesting uses no recursion. | RFC 5322 §3.2.2 | `crates/mxkit/tests/mime.rs::parameter_count_is_bounded` |
+| [ok] | `msg.mime.boundary`: A boundary parameter is used only when it is 1 to 70 allowed characters not ending in a space. | RFC 2046 §5.1.1 | `crates/mxkit/tests/mime.rs::boundary_must_follow_the_grammar` |
+| [ok] | `msg.mime.disposition`: Content-Disposition gives inline, attachment or another token with its parameters. | RFC 2183 §2 | `crates/mxkit/tests/mime.rs::content_disposition` |
+| [ok] | `msg.mime.filename`: A suggested file name loses its directory path and is withheld when it holds controls or names a directory. | RFC 2183 §2.3 | `crates/mxkit/tests/mime.rs::file_names_lose_their_directories` |
 
 ## M1 message: transfer encodings
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [ok] | `msg.cte.mechanism`: The mechanism is a case-insensitive token, 7bit by default, and an unknown one is not decoded. | RFC 2045 §6.1 | `crates/mxkit-message/tests/transfer.rs::mechanisms_are_case_insensitive_tokens` |
-| [ok] | `msg.qp.soft-break`: Quoted-printable soft line breaks are removed. | RFC 2045 §6.7 | `crates/mxkit-message/tests/transfer.rs::quoted_printable_soft_line_breaks` |
-| [ok] | `msg.qp.decode`: The decoder drops trailing white space, keeps illegal sequences and reports the body as damaged. | RFC 2045 §6.7 | `crates/mxkit-message/tests/transfer.rs::quoted_printable_decoding` |
-| [ok] | `msg.qp.encode`: The encoder escapes what rule 1 to 4 require and keeps lines within 76 characters. | RFC 2045 §6.7 | `crates/mxkit-message/tests/transfer.rs::quoted_printable_encoding` |
-| [ok] | `msg.cte.round-trip`: Arbitrary octets survive quoted-printable in text and binary mode and base64. | RFC 2045 §6.2 | `crates/mxkit-message/tests/transfer.rs::round_trips` |
-| [ok] | `msg.cte.base64`: A base64 body ignores octets outside the alphabet, ends at the first pad and reports damage. | RFC 2045 §6.8 | `crates/mxkit-message/tests/transfer.rs::base64_bodies` |
+| [ok] | `msg.cte.mechanism`: The mechanism is a case-insensitive token, 7bit by default, and an unknown one is not decoded. | RFC 2045 §6.1 | `crates/mxkit/tests/transfer.rs::mechanisms_are_case_insensitive_tokens` |
+| [ok] | `msg.qp.soft-break`: Quoted-printable soft line breaks are removed. | RFC 2045 §6.7 | `crates/mxkit/tests/transfer.rs::quoted_printable_soft_line_breaks` |
+| [ok] | `msg.qp.decode`: The decoder drops trailing white space, keeps illegal sequences and reports the body as damaged. | RFC 2045 §6.7 | `crates/mxkit/tests/transfer.rs::quoted_printable_decoding` |
+| [ok] | `msg.qp.encode`: The encoder escapes what rule 1 to 4 require and keeps lines within 76 characters. | RFC 2045 §6.7 | `crates/mxkit/tests/transfer.rs::quoted_printable_encoding` |
+| [ok] | `msg.cte.round-trip`: Arbitrary octets survive quoted-printable in text and binary mode and base64. | RFC 2045 §6.2 | `crates/mxkit/tests/transfer.rs::round_trips` |
+| [ok] | `msg.cte.base64`: A base64 body ignores octets outside the alphabet, ends at the first pad and reports damage. | RFC 2045 §6.8 | `crates/mxkit/tests/transfer.rs::base64_bodies` |
 
 ## M1 message: encoded words
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [ok] | `msg.word.decode`: B and Q words in UTF-8, US-ASCII and ISO-8859-1 decode, with white space between adjacent words dropped. | RFC 2047 §6.2 | `crates/mxkit-message/tests/encoded_word.rs::rfc_2047_examples` |
-| [ok] | `msg.word.boundaries`: A word is recognised only between white space or the ends of the text. | RFC 2047 §6.1 | `crates/mxkit-message/tests/encoded_word.rs::a_word_needs_white_space_around_it` |
-| [ok] | `msg.word.report`: An unknown charset or encoding, a malformed or overlong word and a word decoding to controls stay as written and are reported. | RFC 2047 §6.3 | `crates/mxkit-message/tests/encoded_word.rs::what_cannot_be_decoded_stays_and_is_reported` |
-| [ok] | `msg.word.plain`: Text that needs no encoding is returned unchanged. | RFC 2047 §5 | `crates/mxkit-message/tests/encoded_word.rs::plain_text_is_not_encoded` |
-| [ok] | `msg.word.encode`: Encoded output uses words of at most 75 characters holding whole characters, folds to lines of at most 76 and decodes back. | RFC 2047 §2 | `crates/mxkit-message/tests/encoded_word.rs::encodes_and_decodes_back` |
-| [ok] | `msg.word.encode-refusal`: Controls and characters outside the chosen charset are refused. | RFC 2047 §5 | `crates/mxkit-message/tests/encoded_word.rs::encoding_refuses_controls_and_unrepresentable_text` |
-| [ok] | `msg.charset.known`: Only US-ASCII, UTF-8 and ISO-8859-1 are converted and no alias is guessed. | RFC 2047 §6.2 | `crates/mxkit-message/tests/encoded_word.rs::only_the_three_charsets_are_known` |
+| [ok] | `msg.word.decode`: B and Q words in UTF-8, US-ASCII and ISO-8859-1 decode, with white space between adjacent words dropped. | RFC 2047 §6.2 | `crates/mxkit/tests/encoded_word.rs::rfc_2047_examples` |
+| [ok] | `msg.word.boundaries`: A word is recognised only between white space or the ends of the text. | RFC 2047 §6.1 | `crates/mxkit/tests/encoded_word.rs::a_word_needs_white_space_around_it` |
+| [ok] | `msg.word.report`: An unknown charset or encoding, a malformed or overlong word and a word decoding to controls stay as written and are reported. | RFC 2047 §6.3 | `crates/mxkit/tests/encoded_word.rs::what_cannot_be_decoded_stays_and_is_reported` |
+| [ok] | `msg.word.plain`: Text that needs no encoding is returned unchanged. | RFC 2047 §5 | `crates/mxkit/tests/encoded_word.rs::plain_text_is_not_encoded` |
+| [ok] | `msg.word.encode`: Encoded output uses words of at most 75 characters holding whole characters, folds to lines of at most 76 and decodes back. | RFC 2047 §2 | `crates/mxkit/tests/encoded_word.rs::encodes_and_decodes_back` |
+| [ok] | `msg.word.encode-refusal`: Controls and characters outside the chosen charset are refused. | RFC 2047 §5 | `crates/mxkit/tests/encoded_word.rs::encoding_refuses_controls_and_unrepresentable_text` |
+| [ok] | `msg.charset.known`: Only US-ASCII, UTF-8 and ISO-8859-1 are converted and no alias is guessed. | RFC 2047 §6.2 | `crates/mxkit/tests/encoded_word.rs::only_the_three_charsets_are_known` |
 
 ## M1 message: multipart
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [ok] | `msg.multipart.example`: The simple multipart example splits into its preamble, two parts and epilogue, the CRLF before a delimiter belonging to the delimiter. | RFC 2046 §5.1.1 | `crates/mxkit-message/tests/multipart.rs::rfc_2046_simple_example` |
-| [ok] | `msg.multipart.delimiters`: Transport padding, empty parts and a missing close delimiter are handled and truncation is reported. | RFC 2046 §5.1.1 | `crates/mxkit-message/tests/multipart.rs::delimiter_forms` |
-| [ok] | `msg.multipart.ambiguous`: A line starting with the boundary that is no delimiter, or a delimiter after a bare CR or LF, is refused. | RFC 2046 §5.1 | `crates/mxkit-message/tests/multipart.rs::ambiguous_delimiters_are_refused` |
-| [ok] | `msg.multipart.split-limits`: Invalid boundaries, bodies with no delimiter and too many parts are refused. | RFC 2046 §5.1.1 | `crates/mxkit-message/tests/multipart.rs::split_refuses_bad_boundaries_and_counts` |
-| [ok] | `msg.entity.depth`: Nesting is bounded by the caller and by a fixed ceiling. | RFC 2046 §5.1.2 | `crates/mxkit-message/tests/multipart.rs::depth_is_bounded` |
-| [ok] | `msg.entity.parts`: The number of parts is bounded over the whole tree. | RFC 2046 §5.1 | `crates/mxkit-message/tests/multipart.rs::part_count_is_bounded_over_the_whole_tree` |
-| [ok] | `msg.entity.conflict`: Repeated Content-Type or Content-Transfer-Encoding and an encoded multipart are refused. | RFC 2045 §6.4 | `crates/mxkit-message/tests/multipart.rs::refuses_what_two_readers_would_read_differently` |
-| [ok] | `msg.entity.defaults`: Absent or invalid types take the defaults, digest parts default to message/rfc822 and an unknown encoding makes the entity opaque. | RFC 2045 §5.2 | `crates/mxkit-message/tests/multipart.rs::defaults` |
-| [ok] | `msg.entity.decode`: Each part decodes by its own transfer encoding. | RFC 2045 §6.4 | `crates/mxkit-message/tests/multipart.rs::part_bodies_decode` |
-| [ok] | `msg.hostile.no-panic`: No generated garbage makes any reader or writer panic. | RFC 5322 §4 | `crates/mxkit-message/tests/garbage.rs::no_input_panics` |
+| [ok] | `msg.multipart.example`: The simple multipart example splits into its preamble, two parts and epilogue, the CRLF before a delimiter belonging to the delimiter. | RFC 2046 §5.1.1 | `crates/mxkit/tests/multipart.rs::rfc_2046_simple_example` |
+| [ok] | `msg.multipart.delimiters`: Transport padding, empty parts and a missing close delimiter are handled and truncation is reported. | RFC 2046 §5.1.1 | `crates/mxkit/tests/multipart.rs::delimiter_forms` |
+| [ok] | `msg.multipart.ambiguous`: A line starting with the boundary that is no delimiter, or a delimiter after a bare CR or LF, is refused. | RFC 2046 §5.1 | `crates/mxkit/tests/multipart.rs::ambiguous_delimiters_are_refused` |
+| [ok] | `msg.multipart.split-limits`: Invalid boundaries, bodies with no delimiter and too many parts are refused. | RFC 2046 §5.1.1 | `crates/mxkit/tests/multipart.rs::split_refuses_bad_boundaries_and_counts` |
+| [ok] | `msg.entity.depth`: Nesting is bounded by the caller and by a fixed ceiling. | RFC 2046 §5.1.2 | `crates/mxkit/tests/multipart.rs::depth_is_bounded` |
+| [ok] | `msg.entity.parts`: The number of parts is bounded over the whole tree. | RFC 2046 §5.1 | `crates/mxkit/tests/multipart.rs::part_count_is_bounded_over_the_whole_tree` |
+| [ok] | `msg.entity.conflict`: Repeated Content-Type or Content-Transfer-Encoding and an encoded multipart are refused. | RFC 2045 §6.4 | `crates/mxkit/tests/multipart.rs::refuses_what_two_readers_would_read_differently` |
+| [ok] | `msg.entity.defaults`: Absent or invalid types take the defaults, digest parts default to message/rfc822 and an unknown encoding makes the entity opaque. | RFC 2045 §5.2 | `crates/mxkit/tests/multipart.rs::defaults` |
+| [ok] | `msg.entity.decode`: Each part decodes by its own transfer encoding. | RFC 2045 §6.4 | `crates/mxkit/tests/multipart.rs::part_bodies_decode` |
+| [ok] | `msg.hostile.no-panic`: No generated garbage makes any reader or writer panic. | RFC 5322 §4 | `crates/mxkit/tests/garbage.rs::no_input_panics` |
 
 ## M2 message: addresses, dates and structured fields
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [ok] | `msg.address.list`: Mailbox and address lists parse, obsolete forms and group syntax in From and Sender included. | RFC 5322 §3.4, §4.4; RFC 6854 §2 | `crates/mxkit-message/tests/address.rs::address_lists` |
-| [ok] | `msg.date.parse`: Date and time values parse, obsolete years and zones included, with errata 6639. | RFC 5322 §3.3, §4.3, erratum 6639 | `crates/mxkit-message/tests/date.rs::date_time` |
-| [ok] | `msg.id.parse`: Message-ID, In-Reply-To and References parse, ignoring obsolete phrases. | RFC 5322 §3.6.4, §4.5.4 | `crates/mxkit-message/tests/id.rs::message_ids` |
-| [ok] | `msg.field.occurrence`: A message can be checked against the per-field occurrence limits. | RFC 5322 §3.6, §3.6.6; RFC 6854 §2 | `crates/mxkit-message/tests/occurrence.rs::field_occurrence_limits` |
-| [ok] | `msg.word.phrase`: Encoded words decode inside phrases and comments of structured fields, not in quoted strings, with errata 504. | RFC 2047 §5 | `crates/mxkit-message/tests/encoded_word.rs::encoded_words_in_phrases_and_comments` |
+| [ok] | `msg.address.list`: Mailbox and address lists parse, obsolete forms and group syntax in From and Sender included. | RFC 5322 §3.4, §4.4; RFC 6854 §2 | `crates/mxkit/tests/address.rs::address_lists` |
+| [ok] | `msg.date.parse`: Date and time values parse, obsolete years and zones included, with errata 6639. | RFC 5322 §3.3, §4.3, erratum 6639 | `crates/mxkit/tests/date.rs::date_time` |
+| [ok] | `msg.id.parse`: Message-ID, In-Reply-To and References parse, ignoring obsolete phrases. | RFC 5322 §3.6.4, §4.5.4 | `crates/mxkit/tests/id.rs::message_ids` |
+| [ok] | `msg.field.occurrence`: A message can be checked against the per-field occurrence limits. | RFC 5322 §3.6, §3.6.6; RFC 6854 §2 | `crates/mxkit/tests/occurrence.rs::field_occurrence_limits` |
+| [ok] | `msg.word.phrase`: Encoded words decode inside phrases and comments of structured fields, not in quoted strings, with errata 504. | RFC 2047 §5 | `crates/mxkit/tests/encoded_word.rs::encoded_words_in_phrases_and_comments` |
 
 ## M3 message: composing
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [ok] | `msg.param.write`: Parameters are written quoted, or split and percent-encoded when long or not ASCII. | RFC 2231 §3, §4, §7 | `crates/mxkit-message/tests/mime.rs::writing_parameters` |
-| [ok] | `msg.multipart.write`: A multipart body is composed with a caller-supplied boundary that no part holds at the start of a line. | RFC 2046 §5.1.1 | `crates/mxkit-message/tests/multipart.rs::composing_multiparts` |
-| [ok] | `msg.entity.message`: Encapsulated message/rfc822 and message/global entities are walked under the same depth and part limits. | RFC 2046 §5.2.1; RFC 6532 §3.7; RFC 2045 §6.4 | `crates/mxkit-message/tests/multipart.rs::encapsulated_messages` |
-| [ok] | `msg.mailbox.write`: Whatever the display name holds, the written mailbox reads back as that name and the one address given, folded or not. | RFC 5322 §3.4; RFC 2047 §5 | `crates/mxkit-message/tests/mailbox.rs::any_name_reads_back_as_one_mailbox` |
-| [ok] | `msg.mailbox.phrase`: A written phrase is atoms, a quoted string or encoded words, with no special outside quotes and no encoded word inside them. | RFC 5322 §3.2; RFC 2047 §5, §6.2 | `crates/mxkit-message/tests/mailbox.rs::a_phrase_shows_no_specials_outside_quotes` |
-| [ok] | `msg.mailbox.refuse`: Controls, line separators, directional formatting characters and an address a reader could split are refused. | RFC 5322 §3.4.1; RFC 2047 §5 | `crates/mxkit-message/tests/mailbox.rs::an_address_that_readers_could_split_is_not_written` |
+| [ok] | `msg.param.write`: Parameters are written quoted, or split and percent-encoded when long or not ASCII. | RFC 2231 §3, §4, §7 | `crates/mxkit/tests/mime.rs::writing_parameters` |
+| [ok] | `msg.multipart.write`: A multipart body is composed with a caller-supplied boundary that no part holds at the start of a line. | RFC 2046 §5.1.1 | `crates/mxkit/tests/multipart.rs::composing_multiparts` |
+| [ok] | `msg.entity.message`: Encapsulated message/rfc822 and message/global entities are walked under the same depth and part limits. | RFC 2046 §5.2.1; RFC 6532 §3.7; RFC 2045 §6.4 | `crates/mxkit/tests/multipart.rs::encapsulated_messages` |
+| [ok] | `msg.mailbox.write`: Whatever the display name holds, the written mailbox reads back as that name and the one address given, folded or not. | RFC 5322 §3.4; RFC 2047 §5 | `crates/mxkit/tests/mailbox.rs::any_name_reads_back_as_one_mailbox` |
+| [ok] | `msg.mailbox.phrase`: A written phrase is atoms, a quoted string or encoded words, with no special outside quotes and no encoded word inside them. | RFC 5322 §3.2; RFC 2047 §5, §6.2 | `crates/mxkit/tests/mailbox.rs::a_phrase_shows_no_specials_outside_quotes` |
+| [ok] | `msg.mailbox.refuse`: Controls, line separators, directional formatting characters and an address a reader could split are refused. | RFC 5322 §3.4.1; RFC 2047 §5 | `crates/mxkit/tests/mailbox.rs::an_address_that_readers_could_split_is_not_written` |
 
 ## M3 message: building
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [ok] | `msg.date.write`: A date is written with the day of the week it implies and a numeric zone, `-0000` when unknown, and reads back as the same date. | RFC 5322 §3.3 | `crates/mxkit-message/tests/date.rs::written_dates_read_back` |
-| [ok] | `msg.date.make`: A year, day, time or offset that does not exist cannot be made into a date. | RFC 5322 §3.3 | `crates/mxkit-message/tests/date.rs::a_date_that_does_not_exist_cannot_be_made` |
-| [ok] | `msg.build.read-back`: A built message with non-ASCII names, subject, bodies and file names reads back through the parsers, in US-ASCII CRLF lines of at most 78 characters. | RFC 5322 §3.6; RFC 2047 §5; RFC 2231 §3, §4 | `crates/mxkit-message/tests/builder.rs::a_full_message_reads_back` |
-| [ok] | `msg.build.shape`: Text and HTML are alternatives with plain text first, inline parts are related to the HTML, and attachments wrap the whole in mixed. | RFC 2046 §5.1.4; RFC 2387 §3 | `crates/mxkit-message/tests/builder.rs::each_body_shape` |
-| [ok] | `msg.build.envelope`: The envelope holds To, Cc and Bcc, each address once, and the message has no Bcc field or blind address. | RFC 5322 §3.6.3 | `crates/mxkit-message/tests/builder.rs::bcc_is_in_the_envelope_and_not_in_the_message` |
-| [ok] | `msg.build.text`: Text line breaks become CRLF, and a text that 7bit cannot carry safely is quoted-printable or base64, never holding a boundary. | RFC 2045 §2.7, §6; RFC 2046 §4.1.1, §5.1.1 | `crates/mxkit-message/tests/builder.rs::text_takes_the_encoding_it_needs` |
-| [ok] | `msg.build.smtputf8`: The envelope says when an address, in it or in a header field, needs SMTPUTF8. | RFC 6531 §3.2; RFC 6532 §3.2 | `crates/mxkit-message/tests/builder.rs::non_ascii_addresses_need_smtputf8` |
-| [ok] | `msg.build.injection`: CR, LF and NUL in a name, subject, identifier, file name or media type are refused, as are NUL and a bare CR in a text body. | RFC 5322 §2.2 | `crates/mxkit-message/tests/builder.rs::line_breaks_and_nul_cannot_be_injected` |
-| [ok] | `msg.build.checks`: Identifiers that are not two dot-atoms, repeated Content-IDs, inline parts without HTML and multipart or message attachments are refused. | RFC 5322 §3.6.4; RFC 2045 §6.4, §7; RFC 2046 §5.2.1 | `crates/mxkit-message/tests/builder.rs::identifiers_and_media_types_are_checked` |
-| [ok] | `msg.build.limits`: Contacts, parts, content, subject, identifiers, file names and the size of an address field are bounded. | RFC 5322 §2.1.1 | `crates/mxkit-message/tests/builder.rs::sizes_and_counts_are_bounded` |
-| [ok] | `msg.build.debug`: The debug form of a draft, a built message and its envelope holds no address or content. | AGENTS.md invariant 7 | `crates/mxkit-message/tests/builder.rs::debug_output_holds_no_address_or_content` |
-| [ok] | `msg.build.reply-fields`: `In-Reply-To` and `References` are written from the caller's identifiers, folded between them, and read back. | RFC 5322 §3.6.4 | `crates/mxkit-message/tests/builder.rs::a_reply_names_what_it_answers` |
-| [ok] | `msg.build.reference-checks`: A referenced identifier that is not a `msg-id` without obsolete forms is refused, and count, identifier and field length are bounded. | RFC 5322 §3.6.4, §2.1.1 | `crates/mxkit-message/tests/builder.rs::referenced_identifiers_are_checked_and_bounded` |
-| [ok] | `msg.build.thread`: A reply's fields are derived from the parent's Message-ID, References or single In-Reply-To; unreadable, repeated and unwritable values are left out; a long conversation keeps its root and newest. | RFC 5322 §3.6.4 | `crates/mxkit-message/tests/builder.rs::a_thread_is_derived_from_the_parent` |
-| [ok] | `msg.build.sender`: A Sender other than the author is written and is the envelope sender; one with the author's address is not written. | RFC 5322 §3.6.2 | `crates/mxkit-message/tests/builder.rs::a_sender_is_written_when_it_is_not_the_author` |
-| [ok] | `msg.build.extra`: Fields chosen by the caller, such as List-Unsubscribe, are written in order and folded at white space. | RFC 5322 §2.2.3, §3.6.8; RFC 2369 §3.2 | `crates/mxkit-message/tests/builder.rs::extra_fields_are_written_and_folded` |
-| [ok] | `msg.build.extra-refuse`: CR, LF, NUL, other controls, non-ASCII, a bad name, a stretch that cannot fold, any name the builder writes (Bcc and Content-* too) and too many or too large extra fields are refused. | RFC 5322 §2.1.1, §2.2, §3.6.8 | `crates/mxkit-message/tests/builder.rs::extra_fields_cannot_inject_or_replace` |
+| [ok] | `msg.date.write`: A date is written with the day of the week it implies and a numeric zone, `-0000` when unknown, and reads back as the same date. | RFC 5322 §3.3 | `crates/mxkit/tests/date.rs::written_dates_read_back` |
+| [ok] | `msg.date.make`: A year, day, time or offset that does not exist cannot be made into a date. | RFC 5322 §3.3 | `crates/mxkit/tests/date.rs::a_date_that_does_not_exist_cannot_be_made` |
+| [ok] | `msg.build.read-back`: A built message with non-ASCII names, subject, bodies and file names reads back through the parsers, in US-ASCII CRLF lines of at most 78 characters. | RFC 5322 §3.6; RFC 2047 §5; RFC 2231 §3, §4 | `crates/mxkit/tests/builder.rs::a_full_message_reads_back` |
+| [ok] | `msg.build.shape`: Text and HTML are alternatives with plain text first, inline parts are related to the HTML, and attachments wrap the whole in mixed. | RFC 2046 §5.1.4; RFC 2387 §3 | `crates/mxkit/tests/builder.rs::each_body_shape` |
+| [ok] | `msg.build.envelope`: The envelope holds To, Cc and Bcc, each address once, and the message has no Bcc field or blind address. | RFC 5322 §3.6.3 | `crates/mxkit/tests/builder.rs::bcc_is_in_the_envelope_and_not_in_the_message` |
+| [ok] | `msg.build.text`: Text line breaks become CRLF, and a text that 7bit cannot carry safely is quoted-printable or base64, never holding a boundary. | RFC 2045 §2.7, §6; RFC 2046 §4.1.1, §5.1.1 | `crates/mxkit/tests/builder.rs::text_takes_the_encoding_it_needs` |
+| [ok] | `msg.build.smtputf8`: The envelope says when an address, in it or in a header field, needs SMTPUTF8. | RFC 6531 §3.2; RFC 6532 §3.2 | `crates/mxkit/tests/builder.rs::non_ascii_addresses_need_smtputf8` |
+| [ok] | `msg.build.injection`: CR, LF and NUL in a name, subject, identifier, file name or media type are refused, as are NUL and a bare CR in a text body. | RFC 5322 §2.2 | `crates/mxkit/tests/builder.rs::line_breaks_and_nul_cannot_be_injected` |
+| [ok] | `msg.build.checks`: Identifiers that are not two dot-atoms, repeated Content-IDs, inline parts without HTML and multipart or message attachments are refused. | RFC 5322 §3.6.4; RFC 2045 §6.4, §7; RFC 2046 §5.2.1 | `crates/mxkit/tests/builder.rs::identifiers_and_media_types_are_checked` |
+| [ok] | `msg.build.limits`: Contacts, parts, content, subject, identifiers, file names and the size of an address field are bounded. | RFC 5322 §2.1.1 | `crates/mxkit/tests/builder.rs::sizes_and_counts_are_bounded` |
+| [ok] | `msg.build.debug`: The debug form of a draft, a built message and its envelope holds no address or content. | AGENTS.md invariant 7 | `crates/mxkit/tests/builder.rs::debug_output_holds_no_address_or_content` |
+| [ok] | `msg.build.reply-fields`: `In-Reply-To` and `References` are written from the caller's identifiers, folded between them, and read back. | RFC 5322 §3.6.4 | `crates/mxkit/tests/builder.rs::a_reply_names_what_it_answers` |
+| [ok] | `msg.build.reference-checks`: A referenced identifier that is not a `msg-id` without obsolete forms is refused, and count, identifier and field length are bounded. | RFC 5322 §3.6.4, §2.1.1 | `crates/mxkit/tests/builder.rs::referenced_identifiers_are_checked_and_bounded` |
+| [ok] | `msg.build.thread`: A reply's fields are derived from the parent's Message-ID, References or single In-Reply-To; unreadable, repeated and unwritable values are left out; a long conversation keeps its root and newest. | RFC 5322 §3.6.4 | `crates/mxkit/tests/builder.rs::a_thread_is_derived_from_the_parent` |
+| [ok] | `msg.build.sender`: A Sender other than the author is written and is the envelope sender; one with the author's address is not written. | RFC 5322 §3.6.2 | `crates/mxkit/tests/builder.rs::a_sender_is_written_when_it_is_not_the_author` |
+| [ok] | `msg.build.extra`: Fields chosen by the caller, such as List-Unsubscribe, are written in order and folded at white space. | RFC 5322 §2.2.3, §3.6.8; RFC 2369 §3.2 | `crates/mxkit/tests/builder.rs::extra_fields_are_written_and_folded` |
+| [ok] | `msg.build.extra-refuse`: CR, LF, NUL, other controls, non-ASCII, a bad name, a stretch that cannot fold, any name the builder writes (Bcc and Content-* too) and too many or too large extra fields are refused. | RFC 5322 §2.1.1, §2.2, §3.6.8 | `crates/mxkit/tests/builder.rs::extra_fields_cannot_inject_or_replace` |
 
 ## SASL M1: PLAIN, EXTERNAL, OAUTHBEARER, SCRAM (`mxkit-sasl`)
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [ok] | `sasl.exchange.turns`: a one-message mechanism sends its message once, answers only the empty challenge, takes no success data and stays failed after a step out of turn | RFC 4422 §3 | `crates/mxkit-sasl/tests/plain.rs::one_message_mechanisms_refuse_steps_out_of_turn` |
-| [ok] | `sasl.plain.message`: the PLAIN message is written and read as in the RFC examples, with or without an initial response | RFC 4616 §2, §4 | `crates/mxkit-sasl/tests/plain.rs::plain_rfc4616_examples` |
-| [ok] | `sasl.plain.client.values`: NUL, CR, LF, an empty user or password and an over-long value are never sent | RFC 4616 §2 | `crates/mxkit-sasl/tests/plain.rs::plain_client_refuses_injection_and_empty_values` |
-| [ok] | `sasl.plain.server.refuse`: a PLAIN message without exactly two NULs, with an empty user or password, non-UTF-8, CR or LF, or over the limit is refused | RFC 4616 §2 | `crates/mxkit-sasl/tests/plain.rs::plain_server_refuses_malformed_messages` |
-| [ok] | `sasl.external`: EXTERNAL carries only the authorization identity, empty or not, on both sides | RFC 4422 Appendix A | `crates/mxkit-sasl/tests/plain.rs::external_rfc4422_examples` |
-| [ok] | `sasl.secret.debug`: a password never appears in Debug output of a client, a response or a server request | RFC 4616 §5 | `crates/mxkit-sasl/tests/plain.rs::debug_output_holds_no_password` |
-| [ok] | `sasl.oauth.client`: the OAUTHBEARER initial response matches the RFC's IMAP and SMTP examples octet for octet | RFC 7628 §3.1, §4.1 | `crates/mxkit-sasl/tests/oauth.rs::oauthbearer_client_matches_rfc7628` |
-| [ok] | `sasl.oauth.error`: a server error result is kept, answered with %x01, bounded, and a success after it is refused | RFC 7628 §3.2.3, §4.3 | `crates/mxkit-sasl/tests/oauth.rs::oauthbearer_error_result_gets_the_dummy_response` |
-| [ok] | `sasl.oauth.client.values`: a token outside b64token, a separator or line break in any value is never sent | RFC 6750 §2.1, RFC 7628 §3.1 | `crates/mxkit-sasl/tests/oauth.rs::oauthbearer_client_refuses_injection` |
-| [ok] | `sasl.oauth.server.read`: the server reads authzid, host, port and token, ignores unknown keys and reports a discovery request | RFC 7628 §3.1, §4 | `crates/mxkit-sasl/tests/oauth.rs::oauthbearer_server_reads_the_request` |
-| [ok] | `sasl.oauth.server.refuse`: a request outside the grammar, with repeated keys or over the limits is refused | RFC 7628 §3.1 | `crates/mxkit-sasl/tests/oauth.rs::oauthbearer_server_refuses_malformed_requests` |
-| [ok] | `sasl.oauth.server.result`: the JSON error result is written only from values that need no escaping | RFC 7628 §3.2.2 | `crates/mxkit-sasl/tests/oauth.rs::oauthbearer_server_error_result_is_json_without_escapes` |
-| [ok] | `sasl.scram.sha1.client`: the SCRAM-SHA-1 client reproduces the RFC exchange with a caller's nonce | RFC 5802 §5 | `crates/mxkit-sasl/tests/scram.rs::scram_sha1_client_rfc5802_vector` |
-| [ok] | `sasl.scram.sha256.client`: the SCRAM-SHA-256 client reproduces the RFC exchange | RFC 7677 §3 | `crates/mxkit-sasl/tests/scram.rs::scram_sha256_client_rfc7677_vector` |
-| [ok] | `sasl.scram.sha1.server`: the SCRAM-SHA-1 server verifies the RFC proof and writes the RFC signature | RFC 5802 §3, §5 | `crates/mxkit-sasl/tests/scram.rs::scram_sha1_server_rfc5802_vector` |
-| [ok] | `sasl.scram.sha256.server`: the SCRAM-SHA-256 server verifies the RFC proof and writes the RFC signature | RFC 7677 §3 | `crates/mxkit-sasl/tests/scram.rs::scram_sha256_server_rfc7677_vector` |
-| [ok] | `sasl.scram.credentials`: the server works from salt, count, StoredKey and ServerKey, without the password | RFC 5802 §2.1, §3 | `crates/mxkit-sasl/tests/scram.rs::stored_credentials_round_trip_without_the_password` |
-| [ok] | `sasl.scram.proof`: a wrong password or any changed octet of the proof is invalid-proof | RFC 5802 §3, §7 | `crates/mxkit-sasl/tests/scram.rs::a_wrong_password_is_an_invalid_proof` |
-| [ok] | `sasl.scram.server-signature`: a success without a correct server signature is a failure and stays one | RFC 5802 §5 | `crates/mxkit-sasl/tests/scram.rs::success_without_the_server_signature_fails` |
-| [ok] | `sasl.scram.iterations`: an iteration count outside the caller's bounds is refused before any hashing | RFC 5802 §5.1, §9; RFC 7677 §4 | `crates/mxkit-sasl/tests/scram.rs::iteration_count_bounds` |
-| [ok] | `sasl.scram.nonce`: the server nonce must extend the client's, and the final message must repeat the whole nonce | RFC 5802 §5.1, erratum 2651 | `crates/mxkit-sasl/tests/scram.rs::the_nonce_must_extend_and_then_repeat` |
-| [ok] | `sasl.scram.values`: non-ASCII or control characters in a user name or password, and weak or malformed nonces, are refused | RFC 5802 §2.2, §5.1 | `crates/mxkit-sasl/tests/scram.rs::caller_values_are_checked` |
-| [ok] | `sasl.scram.saslname`: comma and equals in names are quoted and unquoted | RFC 5802 §5.1, RFC 5801 §4 | `crates/mxkit-sasl/tests/scram.rs::names_are_quoted_and_unquoted` |
-| [ok] | `sasl.scram.binding`: channel binding selects -PLUS, is verified by the server, and a removed -PLUS offer is detected | RFC 5802 §6, RFC 9266 §2 | `crates/mxkit-sasl/tests/scram.rs::channel_binding_is_checked_both_ways` |
-| [ok] | `sasl.scram.extensions`: unknown optional extensions are ignored and a mandatory one fails the exchange | RFC 5802 §5.1, §7 | `crates/mxkit-sasl/tests/scram.rs::extensions_are_ignored_and_mandatory_ones_refused` |
-| [ok] | `sasl.scram.malformed`: truncated, reordered and over-long messages and salts out of bounds are refused | RFC 5802 §7, erratum 2652 | `crates/mxkit-sasl/tests/scram.rs::malformed_and_truncated_messages_are_refused` |
-| [ok] | `sasl.scram.debug`: the password, proof and stored keys do not appear in Debug output | RFC 5802 §9 | `crates/mxkit-sasl/tests/scram.rs::debug_and_errors_hold_no_secret` |
-| [ok] | `sasl.hostile`: no input makes a reader or a state machine panic | RFC 4422 §3 | `crates/mxkit-sasl/tests/hostile.rs::garbage_never_panics` |
+| [ok] | `sasl.exchange.turns`: a one-message mechanism sends its message once, answers only the empty challenge, takes no success data and stays failed after a step out of turn | RFC 4422 §3 | `crates/mxkit/tests/plain.rs::one_message_mechanisms_refuse_steps_out_of_turn` |
+| [ok] | `sasl.plain.message`: the PLAIN message is written and read as in the RFC examples, with or without an initial response | RFC 4616 §2, §4 | `crates/mxkit/tests/plain.rs::plain_rfc4616_examples` |
+| [ok] | `sasl.plain.client.values`: NUL, CR, LF, an empty user or password and an over-long value are never sent | RFC 4616 §2 | `crates/mxkit/tests/plain.rs::plain_client_refuses_injection_and_empty_values` |
+| [ok] | `sasl.plain.server.refuse`: a PLAIN message without exactly two NULs, with an empty user or password, non-UTF-8, CR or LF, or over the limit is refused | RFC 4616 §2 | `crates/mxkit/tests/plain.rs::plain_server_refuses_malformed_messages` |
+| [ok] | `sasl.external`: EXTERNAL carries only the authorization identity, empty or not, on both sides | RFC 4422 Appendix A | `crates/mxkit/tests/plain.rs::external_rfc4422_examples` |
+| [ok] | `sasl.secret.debug`: a password never appears in Debug output of a client, a response or a server request | RFC 4616 §5 | `crates/mxkit/tests/plain.rs::debug_output_holds_no_password` |
+| [ok] | `sasl.oauth.client`: the OAUTHBEARER initial response matches the RFC's IMAP and SMTP examples octet for octet | RFC 7628 §3.1, §4.1 | `crates/mxkit/tests/oauth.rs::oauthbearer_client_matches_rfc7628` |
+| [ok] | `sasl.oauth.error`: a server error result is kept, answered with %x01, bounded, and a success after it is refused | RFC 7628 §3.2.3, §4.3 | `crates/mxkit/tests/oauth.rs::oauthbearer_error_result_gets_the_dummy_response` |
+| [ok] | `sasl.oauth.client.values`: a token outside b64token, a separator or line break in any value is never sent | RFC 6750 §2.1, RFC 7628 §3.1 | `crates/mxkit/tests/oauth.rs::oauthbearer_client_refuses_injection` |
+| [ok] | `sasl.oauth.server.read`: the server reads authzid, host, port and token, ignores unknown keys and reports a discovery request | RFC 7628 §3.1, §4 | `crates/mxkit/tests/oauth.rs::oauthbearer_server_reads_the_request` |
+| [ok] | `sasl.oauth.server.refuse`: a request outside the grammar, with repeated keys or over the limits is refused | RFC 7628 §3.1 | `crates/mxkit/tests/oauth.rs::oauthbearer_server_refuses_malformed_requests` |
+| [ok] | `sasl.oauth.server.result`: the JSON error result is written only from values that need no escaping | RFC 7628 §3.2.2 | `crates/mxkit/tests/oauth.rs::oauthbearer_server_error_result_is_json_without_escapes` |
+| [ok] | `sasl.scram.sha1.client`: the SCRAM-SHA-1 client reproduces the RFC exchange with a caller's nonce | RFC 5802 §5 | `crates/mxkit/tests/scram.rs::scram_sha1_client_rfc5802_vector` |
+| [ok] | `sasl.scram.sha256.client`: the SCRAM-SHA-256 client reproduces the RFC exchange | RFC 7677 §3 | `crates/mxkit/tests/scram.rs::scram_sha256_client_rfc7677_vector` |
+| [ok] | `sasl.scram.sha1.server`: the SCRAM-SHA-1 server verifies the RFC proof and writes the RFC signature | RFC 5802 §3, §5 | `crates/mxkit/tests/scram.rs::scram_sha1_server_rfc5802_vector` |
+| [ok] | `sasl.scram.sha256.server`: the SCRAM-SHA-256 server verifies the RFC proof and writes the RFC signature | RFC 7677 §3 | `crates/mxkit/tests/scram.rs::scram_sha256_server_rfc7677_vector` |
+| [ok] | `sasl.scram.credentials`: the server works from salt, count, StoredKey and ServerKey, without the password | RFC 5802 §2.1, §3 | `crates/mxkit/tests/scram.rs::stored_credentials_round_trip_without_the_password` |
+| [ok] | `sasl.scram.proof`: a wrong password or any changed octet of the proof is invalid-proof | RFC 5802 §3, §7 | `crates/mxkit/tests/scram.rs::a_wrong_password_is_an_invalid_proof` |
+| [ok] | `sasl.scram.server-signature`: a success without a correct server signature is a failure and stays one | RFC 5802 §5 | `crates/mxkit/tests/scram.rs::success_without_the_server_signature_fails` |
+| [ok] | `sasl.scram.iterations`: an iteration count outside the caller's bounds is refused before any hashing | RFC 5802 §5.1, §9; RFC 7677 §4 | `crates/mxkit/tests/scram.rs::iteration_count_bounds` |
+| [ok] | `sasl.scram.nonce`: the server nonce must extend the client's, and the final message must repeat the whole nonce | RFC 5802 §5.1, erratum 2651 | `crates/mxkit/tests/scram.rs::the_nonce_must_extend_and_then_repeat` |
+| [ok] | `sasl.scram.values`: non-ASCII or control characters in a user name or password, and weak or malformed nonces, are refused | RFC 5802 §2.2, §5.1 | `crates/mxkit/tests/scram.rs::caller_values_are_checked` |
+| [ok] | `sasl.scram.saslname`: comma and equals in names are quoted and unquoted | RFC 5802 §5.1, RFC 5801 §4 | `crates/mxkit/tests/scram.rs::names_are_quoted_and_unquoted` |
+| [ok] | `sasl.scram.binding`: channel binding selects -PLUS, is verified by the server, and a removed -PLUS offer is detected | RFC 5802 §6, RFC 9266 §2 | `crates/mxkit/tests/scram.rs::channel_binding_is_checked_both_ways` |
+| [ok] | `sasl.scram.extensions`: unknown optional extensions are ignored and a mandatory one fails the exchange | RFC 5802 §5.1, §7 | `crates/mxkit/tests/scram.rs::extensions_are_ignored_and_mandatory_ones_refused` |
+| [ok] | `sasl.scram.malformed`: truncated, reordered and over-long messages and salts out of bounds are refused | RFC 5802 §7, erratum 2652 | `crates/mxkit/tests/scram.rs::malformed_and_truncated_messages_are_refused` |
+| [ok] | `sasl.scram.debug`: the password, proof and stored keys do not appear in Debug output | RFC 5802 §9 | `crates/mxkit/tests/scram.rs::debug_and_errors_hold_no_secret` |
+| [ok] | `sasl.hostile`: no input makes a reader or a state machine panic | RFC 4422 §3 | `crates/mxkit/tests/hostile.rs::garbage_never_panics` |
 
 ## SASL M2: what deployed servers still ask for
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [ok] | `sasl.select`: pick a mechanism from the advertised list, preferring -PLUS and never a cleartext one without TLS | RFC 5802 §6, §9; RFC 4422 §3.1 | `crates/mxkit-sasl/tests/select.rs::mechanism_selection` |
-| [ok] | `sasl.login.client`: the obsolete LOGIN mechanism, off unless the caller asks for it | draft-murchison-sasl-login-00 (expired, read on the IETF archive) | `crates/mxkit-sasl/tests/login.rs::login_client` |
-| [ok] | `sasl.xoauth2.client`: the vendor XOAUTH2 mechanism and its empty answer to an error, off unless the caller asks for it | Google "XOAUTH2 mechanism" page (not an RFC, not in primarysource) | `crates/mxkit-sasl/tests/oauth.rs::xoauth2_client` |
-| [ok] | `sasl.anonymous`: ANONYMOUS with its trace string, both sides; right-to-left text is refused | RFC 4505 §2, §3; RFC 3454 tables C and D.1 | `crates/mxkit-sasl/tests/anonymous.rs::anonymous` |
-| [ok] | `sasl.cram-md5.client`: CRAM-MD5 for old servers, behind the `cram-md5` feature, off unless the caller asks and never chosen over a better mechanism | RFC 2195 §2 | `crates/mxkit-sasl/tests/cram_md5.rs::cram_md5_client` |
-| [ok] | `sasl.scram.decoy`: a server answers an unknown user with stable made-up credentials | RFC 5802 §7 (unknown-user), §9 | `crates/mxkit-sasl/tests/scram.rs::scram_decoy_credentials` |
+| [ok] | `sasl.select`: pick a mechanism from the advertised list, preferring -PLUS and never a cleartext one without TLS | RFC 5802 §6, §9; RFC 4422 §3.1 | `crates/mxkit/tests/select.rs::mechanism_selection` |
+| [ok] | `sasl.login.client`: the obsolete LOGIN mechanism, off unless the caller asks for it | draft-murchison-sasl-login-00 (expired, read on the IETF archive) | `crates/mxkit/tests/login.rs::login_client` |
+| [ok] | `sasl.xoauth2.client`: the vendor XOAUTH2 mechanism and its empty answer to an error, off unless the caller asks for it | Google "XOAUTH2 mechanism" page (not an RFC, not in primarysource) | `crates/mxkit/tests/oauth.rs::xoauth2_client` |
+| [ok] | `sasl.anonymous`: ANONYMOUS with its trace string, both sides; right-to-left text is refused | RFC 4505 §2, §3; RFC 3454 tables C and D.1 | `crates/mxkit/tests/anonymous.rs::anonymous` |
+| [ok] | `sasl.cram-md5.client`: CRAM-MD5 for old servers, behind the `cram-md5` feature, off unless the caller asks and never chosen over a better mechanism | RFC 2195 §2 | `crates/mxkit/tests/cram_md5.rs::cram_md5_client` |
+| [ok] | `sasl.scram.decoy`: a server answers an unknown user with stable made-up credentials | RFC 5802 §7 (unknown-user), §9 | `crates/mxkit/tests/scram.rs::scram_decoy_credentials` |
 
 ## SASL M3: internationalised strings
 
 | Status | Obligation | Anchor | Test |
 |---|---|---|---|
-| [ok] | `sasl.scram.saslprep`: non-ASCII user names and passwords, prepared with SASLprep before hashing | RFC 4013 (errata 1812), RFC 3454, RFC 5802 §2.2, §5.1 | `crates/mxkit-sasl/tests/scram.rs::scram_non_ascii` |
+| [ok] | `sasl.scram.saslprep`: non-ASCII user names and passwords, prepared with SASLprep before hashing | RFC 4013 (errata 1812), RFC 3454, RFC 5802 §2.2, §5.1 | `crates/mxkit/tests/scram.rs::scram_non_ascii` |
 
 ## Host: identity and mail store (`mxkit-host`)
 

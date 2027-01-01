@@ -11,8 +11,8 @@ use std::io::{self, Read};
 use std::path::Path;
 
 use cryptokit::ct;
-use mxkit_core::base64;
-use mxkit_sasl::{MIN_ITERATIONS, ScramCredentials, ScramHash};
+use mxkit::base64;
+use mxkit::sasl::{MIN_ITERATIONS, ScramCredentials, ScramHash};
 
 use crate::{Account, Identity, Mechanisms, Verdict};
 

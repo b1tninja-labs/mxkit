@@ -17,8 +17,12 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
+      # The tests turn every feature on; each feature set must also build by itself.
+      - run: cargo clippy -p mxkit --no-default-features -- -D warnings
+      - run: cargo clippy -p mxkit --no-default-features --features sasl -- -D warnings
+      - run: cargo clippy -p mxkit --no-default-features --features message -- -D warnings
       - run: cargo test
-      - run: cargo doc --no-deps
+      - run: cargo doc --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings
   msrv:

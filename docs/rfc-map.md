@@ -3,6 +3,9 @@
 Status, successors and errata checked through `primarysource` on 2026-12-12; the sections added for the M2 and M3
 rows were read on 2026-12-13.
 
+The headings `mxkit-core`, `mxkit-message` and `mxkit-sasl` below are the core modules, the module `message` and the
+module `sasl` of the crate `mxkit`.
+
 ## mxkit-core
 
 | RFC | title | status | obsoletes / updated by | errata checked (which matter) | what we take from it | milestone |

@@ -1,4 +1,4 @@
-"""Write ``crates/mxkit-sasl/src/saslprep_tables.rs``.
+"""Write ``crates/mxkit/src/sasl/saslprep_tables.rs``.
 
 Usage, from the repository root::
 
@@ -17,7 +17,7 @@ import sys
 import unicodedata
 
 UCD = unicodedata.ucd_3_2_0
-OUT = pathlib.Path(__file__).resolve().parent.parent / "crates/mxkit-sasl/src/saslprep_tables.rs"
+OUT = pathlib.Path(__file__).resolve().parent.parent / "crates/mxkit/src/sasl/saslprep_tables.rs"
 HANGUL = range(0xAC00, 0xD7A4)
 
 ENTRY = re.compile(r"^([0-9A-F]{4,6})(?:-([0-9A-F]{4,6}))?(?:;.*)?$")

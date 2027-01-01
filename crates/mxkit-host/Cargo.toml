@@ -9,11 +9,10 @@ readme = "../../README.md"
 publish = false
 
 [dependencies]
-# Base64 of the users file.
-mxkit-core = { path = "../mxkit-core", version = "0.1.0" }
-# For ScramHash and ScramCredentials, which an identity source answers with and the users file holds.
-mxkit-sasl = { path = "../mxkit-sasl", version = "0.1.0" }
-# The constant-time comparison of a stored key; mxkit-sasl already brings it.
+# Base64 of the users file; and ScramHash and ScramCredentials, which an identity source answers with and the users
+# file holds.
+mxkit = { path = "../mxkit", version = "0.1.0", features = ["sasl"] }
+# The constant-time comparison of a stored key; mxkit's `sasl` feature already brings it.
 cryptokit = { path = "../../../cryptokit", version = "0.2.0", default-features = false }
 
 [lints]

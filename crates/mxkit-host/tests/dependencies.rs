@@ -5,7 +5,7 @@ use std::path::Path;
 #[test]
 fn no_protocol_crate_depends_on_the_host_crate() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut others = 0;
+    let mut others = Vec::new();
     for entry in std::fs::read_dir(crates).unwrap() {
         let path = entry.unwrap().path();
         if path.file_name().unwrap() == "mxkit-host" {
@@ -20,9 +20,12 @@ fn no_protocol_crate_depends_on_the_host_crate() {
                 path.display()
             );
         }
-        others += 1;
+        others.push(path.file_name().unwrap().to_owned());
     }
-    assert!(others >= 3, "the protocol crates were not found");
+    assert!(
+        others.iter().any(|name| name == "mxkit"),
+        "the shared protocol crate was not found"
+    );
 }
 
 #[test]

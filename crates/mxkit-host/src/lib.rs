@@ -18,7 +18,7 @@ mod users;
 pub use account::{Account, AccountError};
 pub use dir::{DirMailStore, Limits, MAX_APPEND_BYTES, MAX_MESSAGES_CEILING};
 pub use identity::{Identity, Mechanisms, ScramLookup, Verdict};
-pub use mxkit_sasl::{ScramCredentials, ScramHash};
+pub use mxkit::sasl::{ScramCredentials, ScramHash};
 pub use store::{Flags, Folder, Listing, MailStore, Maildrop, Message, MessageId, StoreError};
 pub use users::{MAX_USERS_FILE, UsersError, UsersFile};
 

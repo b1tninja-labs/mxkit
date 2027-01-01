@@ -19,13 +19,13 @@ Rust, sans-I/O, no `unsafe`, no third-party dependency: the convention of the si
 
 | Need | Sibling | State on 2026-12-12 |
 |---|---|---|
-| HMAC, SHA-1, SHA-256 | `cryptokit` | used by `mxkit-sasl` |
-| PBKDF2 | `cryptokit` | open row there; `Hi()` is written in `mxkit-sasl` |
+| HMAC, SHA-1, SHA-256 | `cryptokit` | used by `mxkit::sasl` |
+| PBKDF2 | `cryptokit` | open row there; `Hi()` is written in `mxkit::sasl` |
 | TLS for STARTTLS | `tlskit` | not used yet; its README calls its server roles test peers |
 | DNS, MX lookup | `dnskit` | not used yet |
 | IDNA for internationalised addresses | `certpath` has Rust code, `idnawire` is Python | no Rust kit to depend on |
 | Unicode tables for SASLprep | `tools/gen_saslprep.py` | generated from RFC 3454 and the Unicode 3.2 database |
-| MD5 for CRAM-MD5 | `cryptokit`, opt-in feature | behind `mxkit-sasl`'s `cram-md5` feature |
+| MD5 for CRAM-MD5 | `cryptokit`, opt-in feature | behind `mxkit`'s `cram-md5` feature |
 
 ## The web interface
 
@@ -34,7 +34,8 @@ optional extra. No crate here depends on Python or on a web framework.
 
 ## mxkit-message: design
 
-Internet message format and MIME, `no_std` with `alloc`, sans-I/O, over `mxkit-core` only.
+Internet message format and MIME, `no_std` with `alloc`, sans-I/O, over the core modules of `mxkit` only.
+Since the crates were folded (2027-01-01) it is the module `mxkit::message`, behind the feature `message`.
 
 | Module | Holds |
 |---|---|
@@ -81,7 +82,7 @@ Not yet: writing groups, resent fields, `Sender`, `In-Reply-To` and `References`
 ## `mxkit-host`: what a server asks of its host
 
 The design, and what building it showed, is in `docs/host-layers.md`. It is the one crate here that is not sans-I/O:
-`std`, files and the clock, no socket. It depends on `mxkit-sasl` for the SCRAM types, on `mxkit-core` for base64, on `cryptokit` for the constant-time comparison, and no protocol crate depends
+`std`, files and the clock, no socket. It depends on `mxkit` for base64 and, by its feature `sasl`, for the SCRAM types, on `cryptokit` for the constant-time comparison, and no protocol crate depends
 on it.
 
 | Module | Holds |
@@ -97,7 +98,9 @@ new file and renaming it over the old, and is on disk before an identifier in it
 
 ## `mxkit-sasl`: SASL mechanisms
 
-Mechanism octets only. The protocol crate carries the mechanism name, the base64 form (`mxkit_core::base64`), the
+The module `mxkit::sasl`, behind the feature `sasl` (a crate of its own until 2027-01-01).
+
+Mechanism octets only. The protocol crate carries the mechanism name, the base64 form (`mxkit::base64`), the
 empty-response and no-response spellings (`=` in SMTP and IMAP), the abort line `*`, and the outcome.
 
 **Client.** One trait, `ClientMechanism`: `name`, `initial_response` (`None` for a server-first mechanism), `respond`,

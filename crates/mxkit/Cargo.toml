@@ -1,0 +1,27 @@
+[package]
+name = "mxkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "What the mail protocol crates share: CRLF line framing, dot-stuffing and base64, and as features SASL and the Internet message format with MIME. Sans-I/O, no unsafe."
+readme = "../../README.md"
+publish = false
+
+[features]
+# SASL mechanisms, as the module `sasl`.
+sasl = ["dep:cryptokit"]
+# Internet message format and MIME, as the module `message`.
+message = []
+# CRAM-MD5 needs MD5, which cryptokit keeps opt-in; off unless asked for.
+cram-md5 = ["sasl", "cryptokit/md5"]
+
+[dependencies]
+cryptokit = { path = "../../../cryptokit", version = "0.2.0", default-features = false, features = ["hmac", "sha1", "sha2"], optional = true }
+
+[dev-dependencies]
+# The crate's own tests run with every feature, so that plain `cargo test` covers them.
+mxkit = { path = ".", features = ["cram-md5", "message"] }
+
+[lints]
+workspace = true

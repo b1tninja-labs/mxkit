@@ -1,8 +1,8 @@
 # Instructions for coding agents
 
-`mxkit` is a Rust workspace (edition 2024, MSRV 1.85): what the mail protocol kits share. Crates: `mxkit-core`
-(bounded CRLF lines, dot-stuffing, base64), `mxkit-message` (Internet message format and MIME), `mxkit-sasl`
-(SASL mechanisms). The protocols are siblings: `../smtpkit`, `../pop3kit`, `../imapkit`.
+`mxkit` is a Rust workspace (edition 2024, MSRV 1.85): what the mail protocol kits share. Crates: `mxkit`
+(bounded CRLF lines, dot-stuffing, base64; Internet message format and MIME as the feature `message`; SASL
+mechanisms as the feature `sasl`) and `mxkit-host` (what a server asks of its host). The protocols are siblings: `../smtpkit`, `../pop3kit`, `../imapkit`.
 `PLAN.md` is the design, `ROADMAP.md` the obligation matrix and the open owner decisions, `docs/rfc-map.md` the RFC
 spine. This file takes precedence over `D:\code\AGENTS.md` for work in this project.
 
@@ -13,7 +13,13 @@ Run these from this directory; all must pass before a change is done.
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
     cargo test
-    cargo doc --no-deps          # with RUSTDOCFLAGS=-D warnings
+    cargo doc --no-deps --all-features          # with RUSTDOCFLAGS=-D warnings
+
+The tests and `--all-targets` turn every feature on, so also check each feature set by itself:
+
+    cargo clippy -p mxkit --no-default-features -- -D warnings
+    cargo clippy -p mxkit --no-default-features --features sasl -- -D warnings
+    cargo clippy -p mxkit --no-default-features --features message -- -D warnings
 
 ## Invariants
 

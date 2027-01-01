@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use mxkit_core::base64;
+use mxkit::base64;
 use mxkit_host::{
     Account, Identity, MAX_USERS_FILE, ScramCredentials, ScramHash, UsersError, UsersFile, Verdict,
 };

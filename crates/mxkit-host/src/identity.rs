@@ -1,6 +1,6 @@
 //! Who may sign in.
 
-use mxkit_sasl::{ScramCredentials, ScramHash};
+use mxkit::sasl::{ScramCredentials, ScramHash};
 
 use crate::Account;
 

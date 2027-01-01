@@ -7,7 +7,7 @@ authority on sequencing; `../ROADMAP.md` governs the work itself.
 
 ## Depends on
 
-- Nothing outside the portfolio. `mxkit-sasl` uses `cryptokit` (path) for HMAC, SHA-1, SHA-256 and, behind the `cram-md5`
+- Nothing outside the portfolio. `mxkit`'s `sasl` feature uses `cryptokit` (path) for HMAC, SHA-1, SHA-256 and, behind the `cram-md5`
   feature, MD5.
 
 ## Consumed by
